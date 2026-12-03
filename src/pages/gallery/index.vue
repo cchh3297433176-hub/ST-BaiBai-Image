@@ -518,9 +518,10 @@ async function cleanupOldImages(): Promise<void> {
         lastCleanup.value = { message: '没有符合已保存规则的旧图。', rules, summary };
         return false;
       }
+      const unmatched = policy.cleanUnmatched ? gallerySummary?.unmatched.size ?? 0 : 0;
       return confirmDialog({
         title: '清理旧图',
-        text: `找到 ${count} 张旧图。${rules}确认后删除这些图片文件。`,
+        text: `找到 ${count} 张旧图${unmatched ? `（其中 ${unmatched} 张没有楼层记录）` : ''}。${rules}确认后删除这些图片文件。`,
         confirmText: '清理这批旧图',
         tone: 'danger',
       });

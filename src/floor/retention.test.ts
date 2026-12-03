@@ -37,7 +37,7 @@ const idleOld = 'user/images/柏宝绘_甲/bbi_a_0_b-gidleold.png';
 const idleNew = 'user/images/柏宝绘_甲/bbi_a_0_b-gidlenew.png';
 const external = 'user/images/柏宝绘_画师串/preview.png';
 const legacy = 'user/files/bbi_00000000000001_0_00000000000002-golden.png';
-const policy = { enabled: true, keepFloors: 1, idleDays: 30 };
+const policy = { enabled: true, keepFloors: 1, idleDays: 30, cleanUnmatched: false };
 const getExtra = (paths: string[]) => ({
   bbiImage: { 0: { b: paths.map(path => ({ path })) } },
 });
@@ -111,12 +111,32 @@ describe('柏宝绘旧图清理', () => {
     });
 
     expect(result).toEqual({ deleted: 3, failed: 0 });
-    expect(mocks.listUserImages).toHaveBeenCalledExactlyOnceWith('柏宝绘_甲', { sortField: 'name', signal: expect.any(AbortSignal) });
+    // 确认前后各校验一次路径是否还在，避免确认期间文件被改动。
+    expect(mocks.listUserImages).toHaveBeenCalledTimes(2);
+    expect(mocks.listUserImages.mock.calls.every(([folder, options]) =>
+      folder === '柏宝绘_甲' && options.sortField === 'name')).toBe(true);
     expect(mocks.probeUserImage).not.toHaveBeenCalled();
     expect(mocks.deleteImageFileOnly.mock.calls.map(([path]) => path).sort()).toEqual([old, idleOld].sort());
     expect(mocks.deleteUploadedFile).toHaveBeenCalledExactlyOnceWith(legacy, expect.any(AbortSignal));
     expect(isImageMissing(legacy)).toBe(true);
     expect(ctx.chat[0].extra).toEqual(getExtra([old, shared, legacy]));
+  });
+
+  it('开启 cleanUnmatched 时一并清理图库里没有楼层记录的图片', async () => {
+    const orphan = 'user/images/柏宝绘_甲/bbi_a_0_b-gorphan.png';
+    mocks.getContext.mockReturnValue({
+      characters: [], groups: [], chat: [ai(old), ai(recent)], getCurrentChatId: () => 'main',
+    });
+    mocks.listUserImages.mockResolvedValue([old, recent, orphan].map(path => path.split('/').pop()));
+    mocks.deleteImageFileOnly.mockResolvedValue(true);
+    const confirm = vi.fn(async () => true);
+    await expect(runImageRetention(
+      { ...policy, cleanUnmatched: true },
+      confirm,
+      [old, recent, orphan],
+    )).resolves.toEqual({ deleted: 2, failed: 0 });
+    expect(confirm).toHaveBeenCalledWith(2, expect.objectContaining({ unmatched: new Set([orphan]) }));
+    expect(mocks.deleteImageFileOnly.mock.calls.map(([path]) => path).sort()).toEqual([old, orphan].sort());
   });
 
   it('打开已闲置的聊天仍只保留最后一个有图楼，图库中未匹配的图供手动查看', async () => {

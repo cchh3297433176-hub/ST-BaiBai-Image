@@ -9,11 +9,13 @@ import { ref, watch } from 'vue';
 
 const keepFloors = ref<number | string>(settings.storage.retention.keepFloors);
 const idleDays = ref<number | string>(settings.storage.retention.idleDays);
+const cleanUnmatched = ref(settings.storage.retention.cleanUnmatched !== false);
 const status = ref('');
 
 watch(() => settings.storage.retention, current => {
   keepFloors.value = current.keepFloors;
   idleDays.value = current.idleDays;
+  cleanUnmatched.value = current.cleanUnmatched !== false;
 });
 
 function readRules(): ImageRetentionPolicy | undefined {
@@ -23,7 +25,7 @@ function readRules(): ImageRetentionPolicy | undefined {
     status.value = '楼数和闲置天数需填写大于 0 的整数。';
     return;
   }
-  return { enabled: settings.storage.retention.enabled, keepFloors: floors, idleDays: days };
+  return { enabled: settings.storage.retention.enabled, keepFloors: floors, idleDays: days, cleanUnmatched: cleanUnmatched.value };
 }
 
 function saveRules() {
@@ -42,7 +44,7 @@ async function preview() {
   try {
     const result = await runImageRetention(policy, count => confirmDialog({
       title: rules.enabled ? '更新旧图自动清理规则' : '启用旧图自动清理',
-      text: `找到 ${count} 张符合规则的旧图。确认后清理这些图片文件，并按最近 ${policy.keepFloors} 个 AI 楼、闲置 ${policy.idleDays} 天的规则自动清理。`,
+      text: `找到 ${count} 张符合规则的旧图。确认后清理这些图片文件，并按最近 ${policy.keepFloors} 个 AI 楼、闲置 ${policy.idleDays} 天的规则自动清理。${policy.cleanUnmatched ? '没有楼层记录的图片也会一并清理。' : ''}`,
       confirmText: rules.enabled ? '确认并更新' : '确认并开启',
       tone: 'danger',
     }));
@@ -72,7 +74,11 @@ function disable() {
       <span class="bbi-field-label">闲置天数</span>
       <input v-model.number="idleDays" class="bbi-input bbi-num" type="number" inputmode="numeric" min="1" step="1" :disabled="!!imageRetentionProgress" />
     </label>
-    <p class="bbi-field-hint">楼数按每个聊天计算，同一楼的多张插图一起保留。闲置从最后一条消息算起，满天数只保留最后一个有图的 AI 楼。图库使用已保存的规则。</p>
+    <label class="bbi-switch-row">
+      <span class="bbi-field-label">同时清理无楼层记录的图片</span>
+      <input v-model="cleanUnmatched" type="checkbox" class="bbi-checkbox" :disabled="!!imageRetentionProgress" />
+    </label>
+    <p class="bbi-field-hint">楼数按每个聊天计算，同一楼的多张插图一起保留。闲置从最后一条消息算起，满天数只保留最后一个有图的 AI 楼。图库使用已保存的规则。无楼层记录的图片指聊天已删除/角色改名后留下的文件，长期不清理会占满图库。</p>
     <p v-if="settings.storage.retention.enabled" class="bbi-field-hint">
       已开启自动清理 · 最近 {{ settings.storage.retention.keepFloors }} 个 AI 楼 · 闲置 {{ settings.storage.retention.idleDays }} 天
     </p>

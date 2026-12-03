@@ -5,12 +5,18 @@ export interface ImageRetentionPolicy {
   enabled: boolean;
   keepFloors: number;
   idleDays: number;
+  /**
+   * 没有楼层记录（聊天已删、角色改名、早期残留）的图片是否也按「不保留即清理」处理。
+   * 旧版本只清聊天里还挂着的指针，图库里大量无主文件永远清不掉。
+   */
+  cleanUnmatched: boolean;
 }
 
 export const DEFAULT_IMAGE_RETENTION: ImageRetentionPolicy = {
   enabled: false,
   keepFloors: 10,
   idleDays: 30,
+  cleanUnmatched: true,
 };
 
 export function normalizeImageRetention(raw: Partial<ImageRetentionPolicy> = {}): ImageRetentionPolicy {
@@ -20,6 +26,8 @@ export function normalizeImageRetention(raw: Partial<ImageRetentionPolicy> = {})
     enabled: raw.enabled === true,
     keepFloors: positiveInt(raw.keepFloors, DEFAULT_IMAGE_RETENTION.keepFloors),
     idleDays: positiveInt(raw.idleDays, DEFAULT_IMAGE_RETENTION.idleDays),
+    // 旧配置没有这个字段：默认开启。手动清理本来就要弹确认，自动清理则是用户主动开的功能。
+    cleanUnmatched: raw.cleanUnmatched !== false,
   };
 }
 

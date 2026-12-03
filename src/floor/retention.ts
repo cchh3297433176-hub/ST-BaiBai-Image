@@ -1,11 +1,11 @@
-import { isImageMissing, isLegacyFloorImage, markImagesMissing } from '@/floor/missingImages';
+import { isImageMissing, isLegacyFloorImage, markImagesMissing, normalizeImagePath } from '@/floor/missingImages';
 import { planChatRetention, type ImageReferencePlan, type ImageRetentionPolicy } from '@/floor/retentionPolicy';
 import { deleteImageFileOnly } from '@/floor/storage';
 import { deleteUploadedFile } from '@/floor/upload';
 import { mapLimit } from '@/pool';
 import { settings } from '@/state/settings';
 import { getContext, type STContext, type STMessage } from '@/st/context';
-import { listUserImageFolders, listUserImages, probeUserImage } from '@/st/images';
+import { ARTIST_PREVIEW_FOLDER, listUserImageFolders, listUserImages, probeUserImage } from '@/st/images';
 import { computed, shallowRef, watch } from 'vue';
 
 type SavedChat = { id: string; avatar?: string };
@@ -253,6 +253,45 @@ async function existingImages(ctx: STContext, paths: readonly string[], valid: (
   return paths.filter(path => existing.has(path));
 }
 
+/** 只认插件自己生成的图片，避免把用户手动放进目录的文件当旧图清掉。 */
+const MANAGED_FILE = /^bbi_[a-z0-9_]+-[a-z0-9]+\.(?:png|jpe?g|webp|gif|avif)$/i;
+
+function isManagedImagePath(path: string): boolean {
+  return MANAGED_FILE.test(path.split('/').pop() ?? '');
+}
+
+/** 图库里所有受柏宝绘管理的图片（不含画师串预览图）。 */
+async function managedImagePaths(valid: () => void): Promise<string[]> {
+  const folders = (await listUserImageFolders(AbortSignal.timeout(SCAN_TIMEOUT)))
+    .filter(folder => folder.startsWith('柏宝绘_') && folder !== ARTIST_PREVIEW_FOLDER);
+  const lists = await scanInParallel(folders, CHAT_CONCURRENCY, valid, folder =>
+    listUserImages(folder, { sortField: 'name', signal: AbortSignal.timeout(SCAN_TIMEOUT) }),
+  );
+  return folders.flatMap((folder, index) => lists[index]
+    .filter(file => MANAGED_FILE.test(file))
+    .map(file => `user/images/${folder}/${file}`));
+}
+
+/**
+ * 生成待删除清单：聊天里已过期且仍存在的图 +（可选）图库里没有任何楼层记录的图。
+ * 后者是历史遗留的主要部分：聊天删了、角色卡改名了，指针没了但文件还在。
+ */
+async function collectCandidates(
+  ctx: STContext,
+  plan: ImageReferencePlan,
+  policy: ImageRetentionPolicy,
+  valid: () => void,
+  galleryPaths?: readonly string[],
+): Promise<string[]> {
+  const expired = expiredImages(plan);
+  if (!policy.cleanUnmatched) return expired;
+  const managed = galleryPaths
+    ? galleryPaths.map(path => normalizeImagePath(path)).filter(isManagedImagePath)
+    : await managedImagePaths(valid);
+  const unmatched = managed.filter(path => !plan.keep.has(path) && !plan.expire.has(path));
+  return [...new Set([...expired, ...unmatched])];
+}
+
 async function withCleanupLock<T>(automatic: boolean, task: () => Promise<T>): Promise<T> {
   if (progress.value) throw new Error('柏宝绘正在清理旧图');
   progress.value = { phase: 'scanning', automatic };
@@ -296,7 +335,8 @@ async function deletePaths(paths: readonly string[], valid: () => void): Promise
 }
 
 function sameRules(a: ImageRetentionPolicy, b: ImageRetentionPolicy): boolean {
-  return a.keepFloors === b.keepFloors && a.idleDays === b.idleDays;
+  return a.keepFloors === b.keepFloors && a.idleDays === b.idleDays
+    && a.cleanUnmatched === b.cleanUnmatched;
 }
 
 export function retentionResultText(result: RetentionResult): string {
@@ -319,7 +359,8 @@ export function runImageRetention(
     if (!ctx) throw new Error('酒馆尚未就绪');
     const previewRevision = revision;
     const plan = await scanImageReferences(ctx, policy, assertEnabled, 'scanning');
-    const paths = await existingImages(ctx, expiredImages(plan), assertEnabled);
+    const candidates = await collectCandidates(ctx, plan, policy, assertEnabled, galleryPaths);
+    const paths = await existingImages(ctx, candidates, assertEnabled);
     const summary = galleryPaths && summarizeGallery(plan, galleryPaths);
     setProgress('confirming');
     if (!await confirm(paths.length, summary)) return;
@@ -330,8 +371,11 @@ export function runImageRetention(
     // 只复核已确认路径的聊天引用。文件若已被别处删除，删除接口会返回 404。
     const confirmedContext = getContext();
     if (!confirmedContext) throw new Error('酒馆尚未就绪');
+    const verifiedPlan = paths.length
+      ? await scanImageReferences(confirmedContext, policy, canDelete, 'verifying', new Set(paths))
+      : { keep: new Set<string>(), expire: new Set<string>() };
     const verified = paths.length
-      ? expiredImages(await scanImageReferences(confirmedContext, policy, canDelete, 'verifying', new Set(paths)))
+      ? (await existingImages(confirmedContext, paths, canDelete)).filter(path => !verifiedPlan.keep.has(path))
       : [];
     const result = await deletePaths(verified, canDelete);
     if (paths.length > verified.length) result.reclassified = paths.length - verified.length;
@@ -381,8 +425,8 @@ export function bindImageRetention(): void {
         const current = getContext();
         if (!current) throw new Error('酒馆尚未就绪');
         const plan = await scanImageReferences(current, policy, valid, 'scanning');
-        const paths = expiredImages(plan);
-        const result = await deletePaths(await existingImages(current, paths, valid), valid);
+        const candidates = await collectCandidates(current, plan, policy, valid);
+        const result = await deletePaths(await existingImages(current, candidates, valid), valid);
         if (!result.failed && !result.interrupted) {
           lastSweep = { time: Date.now(), revision: snapshot, policy };
         }
@@ -406,7 +450,8 @@ export function bindImageRetention(): void {
 
   watch(
     () => [settings.enabled, settings.storage.retention.enabled,
-      settings.storage.retention.keepFloors, settings.storage.retention.idleDays],
+      settings.storage.retention.keepFloors, settings.storage.retention.idleDays,
+      settings.storage.retention.cleanUnmatched],
     schedule,
   );
   schedule();
