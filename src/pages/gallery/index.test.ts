@@ -4,11 +4,12 @@ import * as Vue from 'vue';
 import { createRenderer, nextTick, ssrContextKey } from 'vue';
 import { compileScript, compileTemplate, parse } from 'vue/compiler-sfc';
 import Gallery from './index.vue';
+import GalleryDiagnostics from '@/components/GalleryDiagnostics.vue';
 import { listUserImageFolders, listUserImages, probeUserImage } from '@/st/images';
 import { deleteImageFileOnly } from '@/floor/storage';
 import { isImageMissing, markImageMissing, resetMissingImages } from '@/floor/missingImages';
 import { openLightbox } from '@/floor/lightbox';
-import { imageRetentionProgress, imageRetentionStatus, runImageRetention } from '@/floor/retention';
+import { diagnoseImageRetention, imageRetentionProgress, imageRetentionStatus, runImageRetention } from '@/floor/retention';
 import { confirmDialog } from '@/components/confirm';
 import { settings } from '@/state/settings';
 
@@ -23,6 +24,7 @@ vi.mock('@/floor/retention', async () => {
     imageRetentionProgress: shallowRef(),
     imageRetentionStatus: shallowRef(''),
     runImageRetention: vi.fn(),
+    diagnoseImageRetention: vi.fn(),
     retentionResultText: () => '已删除 1 张旧图。',
   };
 });
@@ -44,22 +46,23 @@ vi.mock('@/st/images', () => ({
 vi.mock('vue', async importOriginal => {
   const vue = await importOriginal<typeof import('vue')>();
   // Keep Vue's real rendering and events; CSS transitions and native input listeners need a browser.
-  return { ...vue, Transition: vue.BaseTransition, vModelText: {} };
+  return { ...vue, Transition: vue.BaseTransition, vModelText: {}, vModelSelect: {} };
 });
 
 // Vitest's Node pipeline supplies SSR output; compile the same template for client-side node checks.
-const { descriptor } = parse(readFileSync(new URL('./index.vue', import.meta.url), 'utf8'));
-const template = compileTemplate({
-  source: descriptor.template!.content,
-  filename: 'index.vue',
-  id: 'gallery-test',
-  compilerOptions: {
-    mode: 'function',
-    bindingMetadata: compileScript(descriptor, { id: 'gallery-test' }).bindings,
-  },
-});
-if (template.errors.length) throw new Error(template.errors.join('\n'));
-const ClientGallery = { ...Gallery, render: new Function('Vue', template.code)(Vue) };
+const clientRender = (url: URL, id: string) => {
+  const { descriptor } = parse(readFileSync(url, 'utf8'));
+  const template = compileTemplate({
+    source: descriptor.template!.content,
+    filename: url.pathname,
+    id,
+    compilerOptions: { mode: 'function', bindingMetadata: compileScript(descriptor, { id }).bindings },
+  });
+  if (template.errors.length) throw new Error(template.errors.join('\n'));
+  return new Function('Vue', template.code)(Vue);
+};
+const ClientGallery = { ...Gallery, render: clientRender(new URL('./index.vue', import.meta.url), 'gallery-test') };
+Object.assign(GalleryDiagnostics, { render: clientRender(new URL('../../components/GalleryDiagnostics.vue', import.meta.url), 'gallery-diagnostic-test') });
 
 interface TestNode {
   type: string;
@@ -180,8 +183,24 @@ afterEach(() => {
 });
 
 describe('gallery old image cleanup', () => {
-  it.each([false, true])('checks old images and respects confirmation (%s) without enabling automatic cleanup', async confirmed => {
-    const path = keyOf(alpha, 'image-0.png');
+  const path = keyOf(alpha, 'image-0.png');
+  const loose = keyOf(beta, 'image-0.png');
+  const existingReport = {
+    total: 58, chats: 1, retained: 56, expired: 1, rollResidual: 0, overLimit: 0, unmatched: 1, cleanable: 1,
+    estimatedBytes: null,
+    items: [
+      { path, status: 'expired' as const, associations: [{ chatId: '合成聊天', chatKey: 'test-only', floor: 3, swipe: 1 }] },
+      { path: loose, status: 'unmatched' as const, associations: [] },
+    ],
+  };
+
+  async function diagnose(root: TestNode) {
+    await click(find(root, 'button').find(button => text(button).includes('清理诊断'))!);
+    await flush();
+  }
+
+  it.each([false, true])('diagnoses before deletion and respects explicit confirmation (%s)', async confirmed => {
+    vi.mocked(diagnoseImageRetention).mockResolvedValue(existingReport);
     vi.mocked(runImageRetention).mockImplementation(async (_policy, confirm) => {
       if (!await confirm(1)) return;
       markImageMissing(path);
@@ -189,104 +208,68 @@ describe('gallery old image cleanup', () => {
     });
     vi.mocked(confirmDialog).mockResolvedValue(confirmed);
     const root = await mount();
-    const cleanup = find(root, 'button').find(button => text(button).includes('清理旧图'))!;
-    await click(cleanup);
+    await diagnose(root);
+    expect(diagnoseImageRetention).toHaveBeenCalledWith({ ...settings.storage.retention, cleanUnmatched: false }, expect.arrayContaining([path, loose]));
+    expect(runImageRetention).not.toHaveBeenCalled();
+    expect(deleteImageFileOnly).not.toHaveBeenCalled();
+    expect(confirmDialog).not.toHaveBeenCalled();
+    await click(find(root, 'button').find(button => text(button).includes('核对并清理'))!);
     await flush();
 
-    expect(runImageRetention).toHaveBeenCalledWith(settings.storage.retention, expect.any(Function), expect.arrayContaining([path]));
+    expect(runImageRetention).toHaveBeenCalledWith({ ...settings.storage.retention, cleanUnmatched: false }, expect.any(Function), expect.arrayContaining([path]));
     expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ title: '清理旧图', text: expect.stringContaining('1 张') }));
     expect(isImageMissing(path)).toBe(confirmed);
+    expect(isImageMissing(loose)).toBe(false);
     expect(settings.storage.retention.enabled).toBe(false);
     expect(listUserImageFolders).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the saved rules and filters unmatched images after an empty cleanup', async () => {
-    const unmatched = keyOf(alpha, 'image-1.png');
-    vi.mocked(runImageRetention).mockImplementation(async (_policy, confirm) => {
-      await confirm(0, { retained: 57, unmatched: new Set([unmatched]) });
-      return undefined;
-    });
-    let root = await mount();
-    await click(find(root, 'button').find(button => text(button).includes('清理旧图'))!);
-    await flush();
-
-    root = await mount();
-    const summary = find(root, '.gal-cleanup-summary')[0];
-    expect(text(summary)).toContain('没有符合已保存规则的旧图');
-    expect(text(summary)).toContain('最近 6 个 AI 楼');
-    expect(text(summary)).toContain('57 张按规则保留，1 张未匹配');
-    expect(confirmDialog).not.toHaveBeenCalled();
-
-    await click(find(summary, 'button')[0]);
-    expect(find(root, '.gal-fold-trigger')).toHaveLength(1);
-    await click(find(root, '.gal-fold-trigger')[0]);
-    expect(find(root, 'img').map(image => image.props.src)).toEqual([
-      `/user/images/${encodeURIComponent(alpha)}/image-1.png`,
-    ]);
-
-    await click(find(root, '.gal-select-toggle')[0]);
-    await change(find(root, 'input').find(input => input.props.type === 'checkbox')!);
-    expect(text(find(root, '.gal-actionbar-count')[0])).toBe('已选 1 张');
-    expect(deleteImageFileOnly).not.toHaveBeenCalled();
-  });
-
-  it('selects and deletes only existing unmatched images across roles, including collapsed groups', async () => {
-    const files = [keyOf(alpha, 'image-1.png'), keyOf(alpha, 'image-52.png'), keyOf(beta, 'image-3.png')];
-    const missing = keyOf(beta, 'image-4.png');
-    vi.mocked(runImageRetention).mockImplementation(async (_policy, confirm) => {
-      await confirm(0, { retained: 54, unmatched: new Set([...files, missing]) });
-      return undefined;
-    });
+  it('replaces previously mounted thumbnails with a metadata-only role/chat/floor tree', async () => {
+    stored.set(expandedKey, JSON.stringify([alpha]));
+    vi.mocked(diagnoseImageRetention).mockResolvedValue(existingReport);
     const root = await mount();
-    await click(find(root, 'button').find(button => text(button).includes('清理旧图'))!);
-    await flush();
-    markImageMissing(missing);
-    await click(find(root, 'button').find(button => text(button) === '查看未匹配图片')!);
-
-    (find(root, '.gal-search')[0].props['onUpdate:modelValue'] as (query: string) => void)('Beta');
-    await nextTick();
-    expect(find(root, '.gal-fold-trigger')).toHaveLength(1);
-    await click(find(root, 'button').find(button => text(button) === '全选未匹配（3 张）')!);
-    expect(find(root, '.gal-fold-trigger')).toHaveLength(2);
-    expect(text(find(root, '.gal-actionbar-count')[0])).toBe('已选 3 张');
+    expect(find(root, 'img').length).toBeGreaterThan(0);
+    await diagnose(root);
+    expect(find(root, 'img')).toHaveLength(0);
+    const tree = find(root, '.diag-role');
+    expect(tree).toHaveLength(2);
+    expect(text(tree[0])).toContain('合成聊天');
+    expect(text(tree[0])).toContain('第 4 楼');
+    expect(text(tree[0])).toContain('Swipe 2');
+    expect(text(tree[1])).toContain('未确认 AI 楼层');
+    expect(find(root, '.diagnostic').map(text).join('')).toContain('预计释放空间：未知');
+    expect(probeUserImage).not.toHaveBeenCalled();
     expect(deleteImageFileOnly).not.toHaveBeenCalled();
-
-    vi.mocked(confirmDialog).mockResolvedValueOnce(false);
-    await click(find(root, '.bbi-btn-danger')[0]);
-    expect(confirmDialog).toHaveBeenLastCalledWith(expect.objectContaining({ title: '删除 3 张未匹配图片' }));
-    expect(deleteImageFileOnly).not.toHaveBeenCalled();
-
-    await click(find(root, '.bbi-btn-danger')[0]);
-    await flush();
-    expect(vi.mocked(deleteImageFileOnly).mock.calls.map(([path]) => path).sort()).toEqual(files.sort());
-    expect(isImageMissing(keyOf(alpha, 'image-0.png'))).toBe(false);
-    expect(find(root, 'button').some(button => text(button).includes('全选未匹配'))).toBe(false);
   });
 
-  it('remounts the cleanup button with its current progress and then clears it', async () => {
+  it('fails closed for partial gallery lists and never offers unmatched-only cleanup', async () => {
+    vi.mocked(listUserImages).mockImplementation(async folder => folder === alpha ? ['image-0.png'] : Promise.reject(new Error('Fixture')));
+    vi.mocked(diagnoseImageRetention).mockResolvedValue(existingReport);
+    const root = await mount();
+    await diagnose(root);
+    const deletion = find(root, 'button').find(button => text(button).includes('核对并清理'))!;
+    expect(deletion.props.disabled).toBe(true);
+    vi.mocked(diagnoseImageRetention).mockResolvedValue({ ...existingReport, cleanable: 0, items: [existingReport.items[1]!] });
+    await click(find(root, 'button').find(button => text(button).includes('重新诊断'))!);
+    await flush();
+    expect(find(root, 'button').some(button => text(button).includes('核对并清理'))).toBe(false);
+    expect(runImageRetention).not.toHaveBeenCalled();
+  });
+
+  it('shows a pending automatic scan without running another scan', async () => {
     const state = imageRetentionProgress as Vue.ShallowRef<typeof imageRetentionProgress.value>;
     const label = imageRetentionStatus as Vue.ShallowRef<string>;
-    let finish!: () => void;
-    vi.mocked(runImageRetention).mockImplementation(async () => {
-      state.value = { phase: 'scanning', automatic: false, done: 4, total: 10 };
-      label.value = '正在检索 4/10';
-      await new Promise<void>(resolve => { finish = resolve; });
+    state.value = { phase: 'scanning', automatic: true, done: 4, total: 10 };
+    label.value = '正在检索 4/10';
+    try {
+      const root = await mount();
+      const button = find(root, 'button').find(el => text(el).includes('正在检索 4/10'))!;
+      expect(button.props.disabled).toBe(true);
+      expect(diagnoseImageRetention).not.toHaveBeenCalled();
+    } finally {
       state.value = undefined;
       label.value = '';
-      return undefined;
-    });
-    const first = await mount();
-    const running = click(find(first, 'button').find(button => text(button).includes('清理旧图'))!);
-    await nextTick();
-
-    const reopened = await mount();
-    const button = find(reopened, 'button').find(element => text(element).includes('正在检索 4/10'))!;
-    expect(button.props.disabled).toBe(true);
-    finish();
-    await running;
-    await nextTick();
-    expect(text(find(button, 'span')[0])).toBe('清理旧图');
-    expect(button.props.disabled).toBe(false);
+    }
   });
 });
 

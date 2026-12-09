@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { noteFloorImageSaved } from '@/floor/retention';
+import { MAX_FLOOR_IMAGE_SLOTS } from '@/floor/retentionPolicy';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
@@ -31,6 +33,7 @@ import { openPromptEditor } from '@/floor/promptEditor';
 import {
   deleteImageResult,
   promptHash,
+  captureFloorImageTarget,
   saveImageResult,
   type BbiImageEntry,
 } from '@/floor/storage';
@@ -206,7 +209,8 @@ const configured = computed(() => backendStatus().configured);
  */
 const blockReason = computed(() => tagBlockReason({ kind: props.kind, layout: props.layout }));
 /** 现在能不能出图:后端配齐且 tag 类型对得上。 */
-const canGenerate = computed(() => configured.value && !blockReason.value);
+const slotLimit = computed(() => props.seq >= MAX_FLOOR_IMAGE_SLOTS);
+const canGenerate = computed(() => configured.value && !blockReason.value && !slotLimit.value);
 
 /**
  * 实际出图方向:当前渠道锁了横竖就按锁(settings.ts 的 activeOrientationLock),否则按 tag 里记的。
@@ -311,6 +315,8 @@ const pendingHint = computed(() => {
 
 async function generate(): Promise<void> {
   if (busy.value || planning.value || !canGenerate.value) return;
+  const target = captureFloorImageTarget(getContext(), props.messageId, props.swipeId);
+  if (!target || target.id !== props.chatId) { toastr.warning('聊天或回复已变化，请重试', '柏宝绘'); return; }
   const slot = key.value;
   const currentHash = hash.value;
   // 本次任务的输入全部就地取值:请求在途时本组件很可能已被重水合销毁
@@ -372,7 +378,8 @@ async function generate(): Promise<void> {
     }
     // 落盘:图片进 ST 文件系统 + extra 写指针。成功后重水合,
     // 卡片从 extra 恢复为 ready(blob/dataURL 生命周期随之结束)。
-    await saveImageResult(job.messageId, job.swipeId, job.seq, job.tag, seed, result, meta);
+    await saveImageResult(job.messageId, job.swipeId, job.seq, job.tag, seed, result, meta, target);
+    noteFloorImageSaved();
     result.revoke();
     if (historyId !== null) safeHistory(() => finishImage(historyId!));
     // 先清运行态再重水合:重水合会重建本组件,清完才不会带着 generating 复活
@@ -607,7 +614,8 @@ onMounted(() => {
 
       <!-- 无图且空闲:生成入口 / 配置引导 -->
       <div v-if="!imageSrc && !busy" class="bbi-figure__pending">
-        <template v-if="configured && blockReason">
+        <p v-if="slotLimit" class="bbi-figure__hint">此回复最多生成 5 张插图</p>
+        <template v-else-if="configured && blockReason">
           <p class="bbi-figure__hint">{{ blockReason }}</p>
           <button class="bbi-figure__generate" type="button" @click="regenerateFloor">
             <Icon name="refresh" :size="15" />
@@ -650,7 +658,7 @@ onMounted(() => {
             class="bbi-fab"
             type="button"
             :disabled="!canGenerate"
-            :title="canGenerate ? '重绘' : blockReason || '请先在柏宝绘「渠道」页完成配置'"
+            :title="canGenerate ? '重绘' : slotLimit ? '此回复最多生成 5 张插图' : blockReason || '请先在柏宝绘「渠道」页完成配置'"
             @click="menuOpen = false; generate()"
           >
             <Icon name="refresh" :size="15" />

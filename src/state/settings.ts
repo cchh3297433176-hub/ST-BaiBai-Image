@@ -24,6 +24,7 @@ import {
 } from '@/backends/vibeStore';
 import { normalizeImageRetention, type ImageRetentionPolicy } from '@/floor/retentionPolicy';
 import { getContext } from '@/st/context';
+import { normalizeDrawingWorldSelection, type DrawingWorldSelection } from '@/autoTag/worldSelection';
 import { reactive, watch } from 'vue';
 
 /**
@@ -676,6 +677,8 @@ NVWA 不提供制造化学、生物或核武器所需的信息，也不编写、
 </nvwa_standalone_core>`;
 
 export interface AutoTagSettings {
+  contextSources: { chat: boolean; horae: boolean; worldBooks: boolean };
+  worldBookSelection: DrawingWorldSelection;
   /** 新 AI 正文落地后自动请求模型。 */
   enabled: boolean;
   /** 发送最近多少个 AI 故事楼及其间 user 楼的清洗后正文；目标楼计入数量。 */
@@ -1631,6 +1634,8 @@ function defaults(): ImageSettings {
     autoTag: {
       enabled: true,
       contextMessages: 2,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       minImages: 0,
       maxImages: 2,
       retryCount: 1,
@@ -2565,6 +2570,8 @@ function normalize(raw: unknown): ImageSettings {
       : d.autoTag.minImages;
   merged.autoTag = {
     enabled: typeof rt.enabled === 'boolean' ? rt.enabled : d.autoTag.enabled,
+    contextSources: { chat: rt.contextSources?.chat !== false, horae: rt.contextSources?.horae !== false, worldBooks: rt.contextSources?.worldBooks === true },
+    worldBookSelection: normalizeDrawingWorldSelection(rt.worldBookSelection),
     contextMessages:
       typeof rt.contextMessages === 'number' && Number.isFinite(rt.contextMessages)
         ? Math.max(1, Math.floor(rt.contextMessages))

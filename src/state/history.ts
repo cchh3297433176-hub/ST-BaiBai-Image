@@ -144,7 +144,9 @@ export function roughTokens(text: string): number {
 
 function truncateMessages(messages: ChatMsg[]): ChatMsg[] {
   if (!Array.isArray(messages)) return [];
-  return messages.map(m => ({ role: m.role, content: truncate(m.content) }));
+  return messages.map(m => ({ role: m.role, content: truncate(m.content),
+    ...(m.contextSource ? {contextSource: m.contextSource, estimatedInputTokens: roughTokens(m.content)} : {}),
+  }));
 }
 
 /** 压入一条并维持封顶。新记录进头部,超出时从尾部(最旧)丢弃。 */

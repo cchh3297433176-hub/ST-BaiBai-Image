@@ -5,6 +5,8 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import NaiPreciseRefPanel, { type CardAvatarSlot } from '@/pages/backend/panels/NaiPreciseRefPanel.vue';
+import AppearanceAssist, { type AppearanceDraft, type AppearanceMode } from './AppearanceAssist.vue';
+import { isAppearancePreviewCurrent, requestAppearancePreview } from '@/autoTag/appearanceAssist';
 import { generateCharTags } from '@/autoTag/charAnchors';
 import { readBookMemory } from '@/autoTag/bookMemory';
 import { naiPreciseRefCaps } from '@/backends/nai';
@@ -43,7 +45,7 @@ import {
   type NaiPreciseRef,
 } from '@/state/settings';
 import { getContext } from '@/st/context';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
 /**
  * 角色管理 —— 两层固定外貌库:
@@ -71,6 +73,30 @@ const draft = ref<Draft | null>(null);
 // 草稿来源:手改内容即转 manual;「从柏宝书重新生成」后转 book。
 const draftSource = ref<CharTagEntry['source']>('manual');
 const draftDesc = ref('');
+const draftAutoMaintain = ref(true);
+const draftAppearanceConstraint = ref('');
+const draftAppearanceConstraintEnabled = ref(false);
+const editorId = ref(0);
+let acceptedAppearance: { scope: Scope; liveName: string; revision: string | undefined } | undefined;
+function appearanceRevision(scope: Scope, name: string): string | undefined {
+  const entry = scope === 'global' ? globalCharTagLib.entries.find(entry => entry.name === name) : findCharTag(name);
+  return entry ? JSON.stringify([entry.fields, entry.raw, entry.nl, entry.autoMaintain,
+    entry.appearanceConstraint, entry.appearanceConstraintEnabled]) : undefined;
+}
+let openedLocation = '';
+let detachChatChanged: (() => void) | undefined;
+function locationToken(): string {
+  const ctx = getContext();
+  return JSON.stringify([ctx?.groupId ?? '', ctx?.characterId ?? '', ctx?.getCurrentChatId?.() ?? '']);
+}
+function resetAppearance(entry?: CharTagEntry) {
+  ++editorId.value;
+  acceptedAppearance = undefined;
+  openedLocation = locationToken();
+  draftAutoMaintain.value = entry?.autoMaintain ?? true;
+  draftAppearanceConstraint.value = entry?.appearanceConstraint ?? '';
+  draftAppearanceConstraintEnabled.value = entry?.appearanceConstraintEnabled === true;
+}
 const regenerating = ref(false);
 // 弹窗内历史面板开关
 const historyOpen = ref(false);
@@ -140,6 +166,7 @@ function openEntry(entry: CharTagEntry, scope: Scope) {
     raw: entry.raw,
     nl: entry.nl,
   };
+  resetAppearance(entry);
   draftSource.value = entry.source;
   draftDesc.value = entry.desc;
   historyOpen.value = false;
@@ -150,6 +177,7 @@ function addEntry(scope: Scope = 'chat') {
   editingScope.value = scope;
   draftScope.value = scope;
   draft.value = { name: '', fields: emptyCharFields(), raw: '', nl: '' };
+  resetAppearance();
   draftSource.value = 'manual';
   draftDesc.value = '';
   historyOpen.value = false;
@@ -159,7 +187,15 @@ function addEntry(scope: Scope = 'chat') {
 
 onMounted(() => {
   refreshActiveCard();
+  const ctx = getContext();
+  const chatChanged = ctx?.eventTypes?.CHAT_CHANGED;
+  if (ctx?.eventSource?.off && chatChanged) {
+    const onChanged = () => { if (draft.value && openedLocation !== locationToken()) closeEntry(); };
+    ctx.eventSource.on(chatChanged, onChanged);
+    detachChatChanged = () => ctx.eventSource.off?.(chatChanged, onChanged);
+  }
 });
+onBeforeUnmount(() => detachChatChanged?.());
 
 const naiPlan = computed(() => activeNaiPlan());
 const naiRefCaps = computed(() => naiPreciseRefCaps(naiPlan.value.model));
@@ -269,6 +305,11 @@ const chatShown = computed(() => !chatCollapsed.value || !chatFoldable.value);
 const cardRefShown = computed(() => !cardRefCollapsed.value);
 
 function closeEntry() {
+  ++editorId.value;
+  acceptedAppearance = undefined;
+  confirmDeleteOpen.value = false;
+  confirmRollbackOpen.value = false;
+  confirmPromoteOpen.value = false;
   editingName.value = null;
   draft.value = null;
   regenerating.value = false;
@@ -284,6 +325,11 @@ function markManual() {
 function confirmEntry() {
   const d = draft.value;
   if (!d) return;
+  if (openedLocation !== locationToken()) { closeEntry(); return; }
+  if (acceptedAppearance && (acceptedAppearance.scope !== draftScope.value || appearanceRevision(acceptedAppearance.scope, acceptedAppearance.liveName) !== acceptedAppearance.revision)) {
+    toastr.warning('该预览的角色或保存范围已变化，请重新生成预览后保存。', '柏宝绘');
+    return;
+  }
   const name = d.name.trim();
   if (!name) {
     toastr.warning('角色名不能为空', '柏宝绘');
@@ -301,12 +347,57 @@ function confirmEntry() {
     source: draftSource.value,
     desc: draftDesc.value,
     history: [],
+    autoMaintain: draftScope.value === 'chat' ? draftAutoMaintain.value : false,
+    appearanceConstraint: draftAppearanceConstraint.value.trim(),
+    appearanceConstraintEnabled: draftAppearanceConstraintEnabled.value && !!draftAppearanceConstraint.value.trim(),
   };
   const ok =
     draftScope.value === 'global'
       ? upsertGlobalCharTag(entryData, editingName.value ?? undefined)
       : upsertCharTag(entryData, editingName.value ?? undefined, { recordChanges: true });
   if (ok) closeEntry();
+}
+
+const appearancePreviews = new WeakMap<AppearanceDraft, Awaited<ReturnType<typeof requestAppearancePreview>>>();
+async function generateAppearance(before: AppearanceDraft, instruction: string, mode: AppearanceMode, constraints: string, signal: AbortSignal): Promise<AppearanceDraft> {
+  if (openedLocation !== locationToken()) throw new Error('聊天已切换，请重新打开角色外貌。');
+  const result = await requestAppearancePreview({
+    entry: {
+      ...before,
+      source: draftSource.value,
+      desc: '',
+      history: [],
+      appearanceConstraint: constraints,
+      appearanceConstraintEnabled: draftAppearanceConstraintEnabled.value,
+    },
+    scope: draftScope.value,
+    mode,
+    instruction,
+    signal,
+    liveName: editingName.value ?? undefined,
+  });
+  if (openedLocation !== locationToken()) throw new Error('聊天已切换，请重新打开角色外貌。');
+  appearancePreviews.set(result.after, result);
+  return result.after;
+}
+
+function acceptAppearance(result: AppearanceDraft, remembered?: string) {
+  const preview = appearancePreviews.get(result);
+  if (!draft.value || openedLocation !== locationToken() || !preview || !isAppearancePreviewCurrent(preview)) {
+    toastr.warning('角色内容已变化，请重新生成预览。', '柏宝绘');
+    return;
+  }
+  const liveName = editingName.value ?? draft.value.name.trim();
+  acceptedAppearance = { scope: preview.scope, liveName, revision: appearanceRevision(preview.scope, liveName) };
+  draft.value.fields = { ...result.fields };
+  draft.value.raw = result.raw;
+  draft.value.nl = result.nl;
+  draftSource.value = 'manual';
+  draftDesc.value = '';
+  if (remembered !== undefined) {
+    draftAppearanceConstraint.value = remembered;
+    draftAppearanceConstraintEnabled.value = true;
+  }
 }
 
 /* —— 删除:二次确认 —— */
@@ -360,6 +451,7 @@ async function regenerateFromBook() {
     toastr.info('当前没有打开的聊天', '柏宝绘');
     return;
   }
+  const stamp = editorId.value;
   regenerating.value = true;
   try {
     const memory = readBookMemory(floor, ctx.chat[floor]?.mes ?? '', ctx.name1);
@@ -369,20 +461,22 @@ async function regenerateFromBook() {
       return;
     }
     const [result] = await generateCharTags([{ name, desc: role.desc }]);
+    if (stamp !== editorId.value || openedLocation !== locationToken()) return;
     if (!result) {
       toastr.warning('模型没有返回该角色的 tag,请重试或手动填写', '柏宝绘');
       return;
     }
     const fields = { ...emptyCharFields(), ...result.fields };
+    acceptedAppearance = undefined;
     d.fields = fields;
     d.raw = '';
     draftSource.value = 'book';
     draftDesc.value = role.desc;
     toastr.success('已按柏宝书最新外貌生成,点「完成」保存', '柏宝绘');
   } catch (error) {
-    toastr.error(error instanceof Error ? error.message : String(error), '柏宝绘');
+    if (stamp === editorId.value) toastr.error(error instanceof Error ? error.message : String(error), '柏宝绘');
   } finally {
-    regenerating.value = false;
+    if (stamp === editorId.value) regenerating.value = false;
   }
 }
 
@@ -652,7 +746,7 @@ function sourceLabel(entry: CharTagEntry): string {
             </button>
           </div>
           <span class="bbi-field-hint">
-            {{ draftScope === 'global' ? '全局:所有聊天生效,AI 不会修改,tag 有问题需手动改。' : '本聊天:仅当前聊天,AI 可随剧情自动变更。' }}
+            {{ draftScope === 'global' ? '全局：所有聊天生效，不随剧情自动变更。' : '本聊天：仅当前聊天生效，可单独控制自动维护。' }}
           </span>
         </div>
 
@@ -712,6 +806,31 @@ function sourceLabel(entry: CharTagEntry): string {
           <code class="bbi-char-preview-tag">{{ previewTag || '(空)' }}</code>
           <span v-if="draftIsRaw" class="bbi-char-preview-mode">整串模式</span>
         </div>
+
+        <AppearanceAssist
+          :key="editorId"
+          :draft="draft"
+          :scope-token="JSON.stringify([editorId, draftScope, draftAppearanceConstraintEnabled])"
+          :constraints="draftAppearanceConstraint"
+          :generate="generateAppearance"
+          @apply="acceptAppearance"
+        />
+
+        <details class="bbi-char-maintenance">
+          <summary class="bbi-field-label">自动维护与长期要求</summary>
+          <label v-if="draftScope === 'chat'" class="bbi-char-maintenance-check">
+            <input v-model="draftAutoMaintain" type="checkbox" /> 允许 AI 随剧情自动维护
+          </label>
+          <p v-else class="bbi-field-hint">全局外貌不会随单个聊天的剧情自动变化。</p>
+          <label class="bbi-char-maintenance-check">
+            <input v-model="draftAppearanceConstraintEnabled" type="checkbox" /> 生成时采用长期要求
+          </label>
+          <label class="bbi-modal-field">
+            <span class="bbi-modal-label">长期外貌要求</span>
+            <textarea v-model="draftAppearanceConstraint" rows="2" maxlength="2000" class="bbi-input"
+              placeholder="例如：始终保留暖调小麦色皮肤、黑色短发" />
+          </label>
+        </details>
 
         <!-- 变更历史:仅本聊天条目;全局条目无历史(AI 不可改,手动编辑不留痕) -->
         <div v-if="editingHistory.length" class="bbi-char-history">
@@ -818,6 +937,11 @@ function sourceLabel(entry: CharTagEntry): string {
 </template>
 
 <style scoped>
+.bbi-char-maintenance{border:1px solid var(--bbi-line,currentColor);border-radius:10px;padding:8px 12px}
+.bbi-char-maintenance summary{cursor:pointer;min-height:32px;line-height:32px}
+.bbi-char-maintenance-check{display:flex;align-items:center;gap:7px;min-height:34px}
+.bbi-char-maintenance textarea{width:100%;resize:vertical;white-space:pre-wrap}
+
 /* —— 计数药丸:与设置页版本号同款观感 —— */
 .bbi-count {
   border: 0;
@@ -1051,6 +1175,11 @@ function sourceLabel(entry: CharTagEntry): string {
 /* —— 弹窗加宽,容纳两列字段表单 —— */
 .bbi-char-modal {
   max-width: 600px;
+}
+
+/* Short viewports should scroll the editor rather than collapse foldout hit targets. */
+.bbi-char-modal > * {
+  flex-shrink: 0;
 }
 
 /* —— 字段表单:两列网格,固定着装独占一行 —— */

@@ -66,7 +66,6 @@ function fmtProtagonist(protagonist: unknown): string {
   const fields: Array<[string, string]> = [
     ['性别', 'gender'],
     ['年龄', 'age'],
-    ['身份', 'identity'],
     ['外貌', 'appearance'],
     ['着装', 'outfit'],
     ['状态', 'condition'],
@@ -84,10 +83,8 @@ function fmtProtagonist(protagonist: unknown): string {
  */
 function fmtNpc(n: Record<string, unknown>): string {
   const name = oneLine(n.name);
-  const bracket = [oneLine(n.gender), oneLine(n.age), oneLine(n.title)].filter(Boolean).join('·');
-  let line = bracket ? `${name}(${bracket})` : name;
-  const rel = oneLine(n.relation);
-  if (rel) line += ` —— 与主角:${rel}`;
+  const bracket = [oneLine(n.gender), oneLine(n.age)].filter(Boolean).join('·');
+  const line = bracket ? `${name}(${bracket})` : name;
   const tail: string[] = [];
   const desc = oneLine(n.desc);
   if (desc) tail.push(`外貌:${desc}`);
@@ -95,11 +92,6 @@ function fmtNpc(n: Record<string, unknown>): string {
   if (outfit) tail.push(`着装:${outfit}`);
   const condition = oneLine(n.condition);
   if (condition) tail.push(`状态:${condition}`);
-  if (n.follow === true) tail.push('随行');
-  else {
-    const loc = oneLine(n.location);
-    if (loc) tail.push(`在:${loc}`);
-  }
   return tail.length ? `${line} 〔${tail.join(';')}〕` : line;
 }
 

@@ -15,7 +15,7 @@ import {
  *
  * 定位:玩家角色等「哪个聊天都用同一张脸」的角色,建档一次、处处生效。
  * 硬约束:**AI 永远不能写它**(charTags.applyCharTagOps 按锁定名丢弃 changes),
- * 只有用户手动增删改、或把本聊天角色「提升为全局」会写。tag 有问题用户自己改。
+ * 只有用户确认的编辑（含 AI 协助草稿）、或把本聊天角色「提升为全局」会写。
  *
  * 存储:extensionSettings[GLOBAL_KEY](→ 服务器 settings.json,跨设备同步),
  * 带 revision + 广播事件,协议与 settings.ts 的共享渠道/排除名单同构。
@@ -172,7 +172,7 @@ export function copyGlobalCharTagToChat(name: string): boolean {
   const global = findGlobalCharTag(name);
   if (!global) return false;
   return upsertCharTag(
-    { ...global, fields: { ...global.fields }, history: [] },
+    { ...global, fields: { ...global.fields }, autoMaintain: true, history: [] },
     undefined,
     { recordChanges: false },
   );

@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import {
   autoTagProfile,
   buildAutoTagMessages,
-  buildPresetWorldInfoScanPrompts,
   expandNlSections,
 } from '@/autoTag/prompt';
 import {
@@ -98,6 +97,8 @@ describe('auto tag prompt', () => {
   it('marks only clean target paragraphs without pulling user messages before the earliest selected AI floor', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 3,
@@ -132,8 +133,8 @@ describe('auto tag prompt', () => {
     expect(messages.some(m => m.content.includes('"tag":"@小雪'))).toBe(false);
     const user = messages[messages.length - 1];
     expect(user.role).toBe('user');
-    expect(user.content).toContain('【角色固定外貌库】[system-maintained; currently empty]');
-    expect(user.content).toContain('当前为空，没有任何角色已建档');
+    expect(messages.find(m => m.contextSource === '绘图外貌库')?.content).toContain('【角色固定外貌库】[system-maintained; currently empty]');
+    expect(messages.find(m => m.contextSource === '绘图外貌库')?.content).toContain('当前为空，没有任何角色已建档');
     expect(user.content).not.toContain('上一层');
     expect(user.content).toContain('目标第一行 ⟦P1⟧\n\n目标第三行 ⟦P2⟧');
     expect(user.content).not.toContain('[L0001]');
@@ -143,6 +144,8 @@ describe('auto tag prompt', () => {
   it('turns a positive minimum into a strict image-count range', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 2,
       maxImages: 4,
@@ -160,6 +163,8 @@ describe('auto tag prompt', () => {
   it('uses the prepared target snapshot without recomputing position IDs', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -204,6 +209,8 @@ describe('auto tag prompt', () => {
     ];
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -222,14 +229,15 @@ describe('auto tag prompt', () => {
       }
     })();
     const user = messages[messages.length - 1];
-    expect(user.content).not.toContain('更早用户楼');
-    expect(user.content).toContain('上一个 AI 楼');
-    expect(user.content).toContain('<bbi_image>1girl, long silver hair, red eyes<size>portrait</size></bbi_image>');
-    expect(user.content).toContain('中间用户楼');
-    expect(user.content).not.toContain('隐藏思维');
-    expect(user.content).not.toContain('状态栏');
-    expect(user.content).not.toContain('尾部状态');
-    expect(user.content).not.toContain('上下文楼层');
+    const history = messages.find(m => m.contextSource === '近期聊天正文')?.content;
+    expect(history).not.toContain('更早用户楼');
+    expect(history).toContain('上一个 AI 楼');
+    expect(history).toContain('<bbi_image>1girl, long silver hair, red eyes<size>portrait</size></bbi_image>');
+    expect(history).toContain('中间用户楼');
+    expect(history).not.toContain('隐藏思维');
+    expect(history).not.toContain('状态栏');
+    expect(history).not.toContain('尾部状态');
+    expect(history).not.toContain('上下文楼层');
     expect(user.content).toContain('当前目标楼 ⟦P1⟧');
     expect(user.content).not.toContain('上一个 AI 楼 ⟦P');
   });
@@ -237,6 +245,8 @@ describe('auto tag prompt', () => {
   it('attaches the built-in thinking checklist by default', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -340,6 +350,8 @@ describe('auto tag prompt', () => {
   it('uses custom thinking when provided', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -366,6 +378,8 @@ describe('auto tag prompt', () => {
   it('picks the thinking checklist per backend and never crosses them over', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -417,6 +431,8 @@ describe('auto tag prompt', () => {
   it('keeps fandom identity and NSFW checkpoints inside each backend thinking', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -489,6 +505,8 @@ describe('auto tag prompt', () => {
   it('gives NAI V5 a Base/character slot block with no adjacency-binding wording', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -551,6 +569,8 @@ describe('auto tag prompt', () => {
   it('lets unprofiled characters enter the frame on the NAI V5 path', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -620,7 +640,7 @@ describe('auto tag prompt', () => {
     async model => {
       const options: AutoTagSettings = {
         enabled: true,
-        contextMessages: 2,
+        contextSources: { chat: true, horae: true, worldBooks: false },        worldBookSelection: {},        contextMessages: 2,
         minImages: 0,
         maxImages: 2,
         retryCount: 1,
@@ -669,6 +689,8 @@ describe('auto tag prompt', () => {
   it('teaches NAI V5 the visual-completion doctrine its slots depend on', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -709,6 +731,8 @@ describe('auto tag prompt', () => {
   it('gives NAI 4 the multi-character binding rules and a worked example', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -750,6 +774,8 @@ describe('auto tag prompt', () => {
   it('has the library dictate copied field values instead of @ placeholders', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -767,13 +793,15 @@ describe('auto tag prompt', () => {
     // 照抄库中字段 + 一张图只写一遍,是本次回退的两条核心措辞
     expect(messages.some(m => m.content.includes('照抄库中/刚建档的字段值'))).toBe(true);
     expect(messages.some(m => m.content.includes('只写一遍'))).toBe(true);
-    expect(messages[messages.length - 1].content).toContain(library);
-    expect(messages[messages.length - 1].content).not.toContain('currently empty');
+    expect(messages.find(m => m.contextSource === '绘图外貌库')?.content).toContain(library);
+    expect(messages.find(m => m.contextSource === '绘图外貌库')?.content).not.toContain('currently empty');
   });
 
   it('forbids poses and scenes from entering the appearance profile', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -791,6 +819,8 @@ describe('auto tag prompt', () => {
   it('keeps first-appearance profiling enabled when BaiBai Book memory exists', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -816,6 +846,8 @@ describe('auto tag prompt', () => {
   it('uses the dedicated NAI V5 Base and Character Prompt contract', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -851,6 +883,8 @@ describe('auto tag prompt', () => {
   it('reserves an expression/gaze slot in the tag ordering of both tag-based backends', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -886,6 +920,8 @@ describe('auto tag prompt', () => {
   it('binds per-character expression, gaze and body type in multi-character ComfyUI tags', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -924,6 +960,8 @@ describe('auto tag prompt', () => {
   it('makes the per-image slot block demand canonical danbooru expression words', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -958,6 +996,8 @@ describe('auto tag prompt', () => {
   it('requests per-image negative tags only when the ComfyUI workflow uses %negative_prompt%', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -1000,6 +1040,8 @@ describe('auto tag prompt', () => {
   it('简易模式的动态负面词门槛由模板决定:checkpoint/anima 请求,flux 不请求', async () => {
     const options: AutoTagSettings = {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -1063,6 +1105,8 @@ describe('NAI「生成自然语言」开关与渠道画幅锁', () => {
   function options(overrides: Partial<AutoTagPrompts> = {}): AutoTagSettings {
     return {
       enabled: true,
+      contextSources: { chat: true, horae: true, worldBooks: false },
+      worldBookSelection: {},
       contextMessages: 2,
       minImages: 0,
       maxImages: 2,
@@ -1304,54 +1348,16 @@ describe('NAI「生成自然语言」开关与渠道画幅锁', () => {
     }
   });
 
-  it('当前预设模式保留虚构创作免责前提，把生图规范与剧情归入 system，末尾只留精简 user 执行指令', async () => {
+  it('预设模式使用与独立组装相同的受控绘图上下文，不包含角色卡或动态历史', async () => {
     const ctx = context();
-    ctx.chat = [
-      { name: 'Char', is_user: false, is_system: false, mes: '之前 AI 楼' },
-      { name: 'User', is_user: true, is_system: false, mes: '中间用户楼' },
-      { name: 'Char', is_user: false, is_system: false, mes: '目标正文' },
-    ];
+    ctx.characters = [{ name: 'Char', avatar: 'char.png', description: 'CARD_SENTINEL' }];
     ctx.characterId = 0;
-    ctx.characters = [{ name: 'Char', avatar: 'char.png', description: '不应重复装配的角色卡' }];
-    const opts = options({ jailbreak: '不应出现的插件破限' });
-
-    const messages = await buildAutoTagMessages(
-      ctx,
-      2,
-      opts,
-      null,
-      undefined,
-      null,
-      '',
-      undefined,
-      'current-preset',
-    );
-    const prompt = messages.map(message => message.content).join('\n\n');
-    const lastMessage = messages[messages.length - 1];
-
-    expect(prompt).not.toContain('不应出现的插件破限');
-    expect(prompt).not.toContain('不应重复装配的角色卡');
-    expect(prompt).not.toContain('停止角色扮演');
-    expect(prompt).not.toContain('<blend>');
-    expect(prompt).toContain('COMPANION ILLUSTRATION METADATA MODE');
-    expect(prompt).toContain('完整沿用当前预设中的虚构创作身份');
-    expect(prompt).toContain('<readonly_story_source>');
-    expect(prompt).toContain('你是严谨的剧情画面规划与生图提示词编写员');
-    expect(prompt).toContain('之前 AI 楼');
-    expect(prompt).toContain('中间用户楼');
-    expect(prompt).toContain('目标正文 ⟦P1⟧');
-    expect(messages.slice(0, -1).every(m => m.role === 'system')).toBe(true);
-    expect(lastMessage.role).toBe('user');
-    expect(lastMessage.content).toContain('不续写故事');
-    expect(lastMessage.content).toContain('仅针对上方「目标正文」');
-    expect(lastMessage.content).toContain('"images"');
-
-    const wiPrompts = buildPresetWorldInfoScanPrompts(ctx, 2, opts.contextMessages);
-    expect(wiPrompts).toEqual([
-      { role: 'assistant', content: '之前 AI 楼' },
-      { role: 'user', content: '中间用户楼' },
-      { role: 'assistant', content: '目标正文' },
-    ]);
+    const opts = options();
+    const independent = await buildAutoTagMessages(ctx,1,opts,null);
+    const preset = await buildAutoTagMessages(ctx,1,opts,null,undefined,null,'',undefined,'current-preset');
+    expect(preset).toEqual(independent);
+    expect(preset.map(x=>x.content).join('\n')).not.toContain('CARD_SENTINEL');
+    expect(preset.some(x=>x.content.includes('目标第一行'))).toBe(true);
   });
 
   it('选段生成:张数恰好等于组数、position 照抄,不得返回空数组', async () => {

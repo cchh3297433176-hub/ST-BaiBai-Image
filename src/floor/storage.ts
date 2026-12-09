@@ -1,7 +1,9 @@
+import { saveDeletionReceipt } from './deletionJournal';
 import type { ComfyImageResult } from '@/backends/comfyui';
 import { utf8ToBase64 } from '@/base64';
 import { normalizeImagePath } from '@/floor/missingImages';
 import { deleteUploadedFile, uploadBase64File } from '@/floor/upload';
+import { MAX_FLOOR_IMAGE_SLOTS, metadataImageEntries, ownedImagePath } from '@/floor/retentionPolicy';
 import type { GenerationMeta } from '@/generationMeta';
 import { getContext, type STContext, type STMessage } from '@/st/context';
 import { deleteUserImage, uploadUserImage } from '@/st/images';
@@ -39,6 +41,11 @@ export interface BbiImageEntry {
   /** 生成时所在槽位序号（楼层内第 N 个 tag）。多 tag 楼层按位置隔离结果；
    *  旧数据缺失时按 entrySeq() 回退为 0。 */
   slotSeq?: number;
+  /** Provenance, recorded only after a stable live-chat target was captured. */
+  ownerChat?: string;
+  ownerSwipe?: string;
+  /** Exact prior generation paths retired by verified replacement; never infer from the name. */
+  replacedPaths?: string[];
   /** 出图元信息（画师串/vibe/采样参数）。图库当前聊天的快速通道读它，避免逐张抓侧写；
    *  旧数据没有此键。 */
   meta?: GenerationMeta;
@@ -122,12 +129,49 @@ export function sidecarPathFor(imagePath: string): string {
 
 /* —— extra 读写（纯函数） —— */
 
-export function readStore(message: STMessage): BbiImageStore | null {
+export function readStore(message: STMessage, filterActive = true): BbiImageStore | null {
   const extra = message.extra;
   if (!extra || typeof extra[BBI_IMAGE_EXTRA_KEY] !== 'object' || extra[BBI_IMAGE_EXTRA_KEY] === null) {
     return null;
   }
-  return extra[BBI_IMAGE_EXTRA_KEY] as BbiImageStore;
+  const store = extra[BBI_IMAGE_EXTRA_KEY] as BbiImageStore;
+  const stamp = extra.bbiImageSwipeId;
+  const active = String(message.swipe_id ?? 0);
+  if (typeof stamp !== 'string') return store;
+  const moved: Record<string, BbiImageEntry[]> = {};
+  const next: BbiImageStore = {};
+  let changed = false;
+  for (const [swipe, bucket] of Object.entries(store)) {
+    if (swipe === active) {
+      next[swipe] = {};
+      for (const [hash, entries] of Object.entries(bucket)) {
+        if (!Array.isArray(entries)) continue;
+        const filtered = filterActive ? entries.filter(e => !e.ownerSwipe || e.ownerSwipe === stamp) : entries;
+        if (filtered.length !== entries.length) changed = true;
+        if (filtered.length) next[swipe][hash] = filtered;
+      }
+      continue;
+    }
+    const filtered: Record<string, BbiImageEntry[]> = {};
+    for (const [hash, entries] of Object.entries(bucket)) {
+      if (!Array.isArray(entries)) continue;
+      const retained = entries.filter(entry => {
+        if (entry.ownerSwipe !== stamp) return true;
+        (moved[hash] ??= []).push(entry);
+        changed = true;
+        return false;
+      });
+      if (retained.length) filtered[hash] = retained;
+    }
+    if (Object.keys(filtered).length) next[swipe] = filtered;
+  }
+  if (!changed) return store;
+  const live = next[active] ??= {};
+  // Do not make preexisting records from a different Swipe look current by reinserting them.
+  for (const [hash, entries] of Object.entries(moved)) {
+    live[hash] = [...(live[hash] ?? []), ...entries].sort((a,b) => a.createdAt-b.createdAt);
+  }
+  return next;
 }
 
 /** hash 匹配的最新一条结果（卡片 ready）。 */
@@ -437,6 +481,169 @@ export async function saveExternalImage(
   return path;
 }
 
+export interface FloorImageTarget {
+  id: string;
+  avatar?: string;
+  groupId?: string;
+  key: string;
+  messageId: number;
+  swipeId: number;
+  message: STMessage;
+  integrity: string;
+  text: string;
+}
+
+function ownerCoordinates(ctx: STContext) {
+  const id = ctx.getCurrentChatId();
+  if (!id) return;
+  if (ctx.groupId != null && String(ctx.groupId)) {
+    const groupId = String(ctx.groupId);
+    return { id, groupId, key: JSON.stringify(['group', groupId, id]) };
+  }
+  const avatar = ctx.characters?.[Number(ctx.characterId)]?.avatar;
+  if (avatar) return { id, avatar, key: JSON.stringify(['character', avatar, id]) };
+}
+
+export function captureFloorImageTarget(ctx: STContext | null | undefined, messageId: number, swipeId: number): FloorImageTarget | undefined {
+  const message = ctx?.chat[messageId];
+  const owner = ctx && ownerCoordinates(ctx);
+  if (!message || !owner || Number(message.swipe_id ?? 0) !== swipeId) return;
+  return { ...owner, messageId, swipeId, message, integrity: String(ctx?.chatMetadata?.integrity ?? ''), text: message.mes };
+}
+
+function targetIsCurrent(t: FloorImageTarget) {
+  const active = getContext();
+  return !!active && ownerCoordinates(active)?.key === t.key
+    && active.chat[t.messageId] === t.message && Number(t.message.swipe_id ?? 0) === t.swipeId
+    && t.message.mes === t.text;
+}
+
+function replaceOwnedSlot(
+  store: BbiImageStore, e: BbiImageEntry, swipe: number,
+): { store: BbiImageStore; replaced: string[] } {
+  const bucket = store[String(swipe)];
+  if (!bucket) return { store, replaced: [] };
+  const replaced = new Set<string>();
+  const next: Record<string, BbiImageEntry[]> = {};
+  for (const [hash, entries] of Object.entries(bucket)) {
+    const list = entries.filter(previous => {
+      const path = ownedImagePath(previous.path);
+      if (!path?.startsWith('user/images/') || !e.ownerChat || previous.ownerChat !== e.ownerChat
+        || previous.ownerSwipe !== e.ownerSwipe || !previous.generationId || previous.status !== 'ready'
+        || previous.slotSeq !== e.slotSeq) return true;
+      replaced.add(path);
+      for (const p of previous.replacedPaths ?? []) {
+        const candidate = ownedImagePath(p);
+        if (candidate?.startsWith('user/images/')) replaced.add(candidate);
+      }
+      return false;
+    });
+    if (list.length) next[hash] = list;
+  }
+  return { store: replaced.size ? { ...store, [String(swipe)]: next } : store, replaced: [...replaced] };
+}
+
+async function readPersistedChat(ctx: STContext, t: Pick<FloorImageTarget, 'id' | 'avatar'>): Promise<STMessage[]> {
+  const response = await fetch(t.avatar ? '/api/chats/get' : '/api/chats/group/get', {
+    method: 'POST', headers: ctx.getRequestHeaders(),
+    body: JSON.stringify(t.avatar ? { avatar_url: t.avatar, file_name: t.id } : { id: t.id }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error('图片已存，但无法核对聊天保存结果，旧图未删除');
+  const data = await response.json();
+  if (!Array.isArray(data)) throw new Error('图片已存，但无法核对聊天保存结果，旧图未删除');
+  return data.filter(item => item && typeof item.mes === 'string');
+}
+
+/** Remove only verified, v2-owned links from the currently open chat, then check persisted readback. */
+export async function retireActiveImageRefs(
+  ctx: STContext, owner: string, paths: ReadonlySet<string>, valid: () => void,
+): Promise<void> {
+  if (!paths.size) return;
+  const coordinate = ownerCoordinates(ctx);
+  const stillCurrent = () => {
+    const live = getContext();
+    if (!live || ownerCoordinates(live)?.key !== owner || live.chat !== ctx.chat) {
+      throw new Error('聊天已切换，未清理图片');
+    }
+    valid();
+  };
+  if (coordinate?.key !== owner) throw new Error('聊天无法精确识别，未清理图片');
+  stillCurrent();
+  const hosts = [...new Set(ctx.chat.flatMap(m => [m, ...(m.swipe_info ?? [])])
+    .filter((m): m is STMessage => Boolean(m)))];
+  const edits: { host: { extra?: Record<string, unknown> }; before: Record<string, unknown>;
+    after: Record<string, unknown> }[] = [];
+  for (const host of hosts) {
+    const before = host.extra;
+    const original = before?.[BBI_IMAGE_EXTRA_KEY];
+    if (!before || !original || typeof original !== 'object') continue;
+    let modified = false;
+    const next: BbiImageStore = {};
+    for (const [swipe, bucket] of Object.entries(original as BbiImageStore)) {
+      if (!bucket || typeof bucket !== 'object') continue;
+      const nextBucket: Record<string, BbiImageEntry[]> = {};
+      for (const [hash, entries] of Object.entries(bucket)) {
+        if (!Array.isArray(entries)) continue;
+        const kept = entries.filter(entry => {
+          const path = ownedImagePath(entry?.path);
+          if (!path || !paths.has(path)) return true;
+          if (entry.ownerChat !== owner) throw new Error('出现未验证的跨聊天图片引用，未清理图片');
+          modified = true;
+          return false;
+        });
+        if (kept.length) nextBucket[hash] = kept;
+      }
+      if (Object.keys(nextBucket).length) next[swipe] = nextBucket;
+    }
+    if (modified) edits.push({ host, before, after: { ...before, [BBI_IMAGE_EXTRA_KEY]: next } });
+  }
+  if (!edits.length) throw new Error('旧图引用已变化，请重新检查');
+  for (const { host, after } of edits) host.extra = after;
+  try {
+    await ctx.saveChat();
+    const saved = await readPersistedChat(ctx, coordinate);
+    if (saved.length !== ctx.chat.length || saved.some(m => metadataImageEntries(m).some(e => paths.has(e.path)))) {
+      throw new Error('旧图引用未获服务器确认，未删除文件');
+    }
+    stillCurrent();
+  } catch (error) {
+    for (const { host, before, after } of edits) if (host.extra === after) host.extra = before;
+    throw error;
+  }
+}
+
+async function persistBoundResult(ctx: STContext, t: FloorImageTarget, hash: string, e: BbiImageEntry): Promise<void> {
+  if (!targetIsCurrent(t)) throw new Error('聊天、楼层或回复已变化，图片未写入其它聊天');
+  const message = t.message;
+  const prev = message.extra;
+  const mirror = message.swipe_info?.[t.swipeId];
+  const prevMirror = mirror?.extra;
+  e.ownerSwipe = typeof prev?.bbiImageSwipeId === 'string' ? prev.bbiImageSwipeId : generationId();
+  const before = readStore(message, false) ?? {};
+  const replacement = replaceOwnedSlot(before, e, t.swipeId);
+  if (replacement.replaced.length) e.replacedPaths = replacement.replaced;
+  const next = { ...prev, bbiImageSwipeId: e.ownerSwipe, [BBI_IMAGE_EXTRA_KEY]: appendEntry(replacement.store, t.swipeId, hash, e) };
+  const nextMirror = mirror && { ...prevMirror, bbiImageSwipeId: e.ownerSwipe, [BBI_IMAGE_EXTRA_KEY]: next[BBI_IMAGE_EXTRA_KEY] };
+  message.extra = next;
+  if (mirror) mirror.extra = nextMirror;
+  try {
+    await ctx.saveChat();
+    // saveChatConditional on some hosts catches failed writes without rejecting.
+    const saved = (await readPersistedChat(ctx, t))[t.messageId];
+    const rows = saved && metadataImageEntries(saved);
+    if (!rows?.some(row => row.path === normalizeImagePath(e.path) && row.generationId === e.generationId
+      && row.swipe === t.swipeId && row.ownerChat === t.key)
+      || rows.some(row => row.swipe === t.swipeId && replacement.replaced.includes(row.path))) {
+      throw new Error('未能核对新图是否已写入此次回复，旧图未删除');
+    }
+  } catch (error) {
+    if (message.extra === next) message.extra = prev;
+    if (mirror && mirror.extra === nextMirror) mirror.extra = prevMirror;
+    throw error;
+  }
+}
+
 /**
  * 完整保存流程（DESIGN-FLOOR-UI.md §7.6）：
  * 图片二进制落盘 → extra 写指针（先文件后指针，避免孤儿指针）；
@@ -450,11 +657,16 @@ export async function saveImageResult(
   seed: number,
   result: ComfyImageResult,
   meta?: GenerationMeta,
+  target?: FloorImageTarget,
 ): Promise<BbiImageEntry> {
   const ctx = getContext();
   if (!ctx?.saveChat) throw new Error('SillyTavern 上下文不可用');
   const chatId = ctx.getCurrentChatId();
   if (!chatId) throw new Error('当前聊天不可用');
+  if (!Number.isSafeInteger(seq) || seq < 0 || seq >= MAX_FLOOR_IMAGE_SLOTS) throw new Error('每个回复最多生成 5 张插图');
+  if (target && (!targetIsCurrent(target) || target.messageId !== messageId || target.swipeId !== swipeId)) {
+    throw new Error('聊天、楼层或回复已变化，已停止保存');
+  }
 
   const hash = promptHash(tag);
   const characterName = ctx.chat[messageId]?.name?.trim() || ctx.name2?.trim() || '未命名角色';
@@ -477,8 +689,21 @@ export async function saveImageResult(
     status: 'ready',
     createdAt,
     slotSeq: seq,
+    ...(target ? { ownerChat: target.key } : {}),
     ...(meta ? { meta } : {}),
   };
+  if (target) {
+    const receipt = { id: target.id, avatar: target.avatar, groupId: target.groupId,
+      path: normalizeImagePath(path), generationId: genId, integrity: target.integrity };
+    // Only this branch proves no save was attempted. A failed/ambiguous save isn't an orphan receipt.
+    if (!targetIsCurrent(target)) {
+      saveDeletionReceipt({ ...receipt, state: 'neverAttached' });
+      throw new Error('聊天、楼层或回复已变化，新图未绑定，等待安全回收');
+    }
+    await persistBoundResult(ctx, target, hash, entry);
+    saveDeletionReceipt({ ...receipt, integrity: String(ctx.chatMetadata?.integrity ?? receipt.integrity), state: 'attached' });
+    return entry;
+  }
 
   const saved = await mutateStore(ctx, messageId, store => appendEntry(store, swipeId, hash, entry));
   if (!saved) {

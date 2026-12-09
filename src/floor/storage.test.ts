@@ -1,8 +1,11 @@
+import { readDeletionReceipts } from './deletionJournal';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   appendEntry,
   BBI_IMAGE_EXTRA_KEY,
+  captureFloorImageTarget,
+  retireActiveImageRefs,
   deleteImageFileOnly,
   deleteImageResult,
   generationId,
@@ -694,5 +697,123 @@ describe('deleteImageFileOnly', () => {
       headers: {},
       body: JSON.stringify({ path: '/user/files/bbi_abc_0_h-g1.json' }),
     });
+  });
+});
+
+
+describe('V2 live-bound floor image lifecycle', () => {
+  const tag = '<bbi_image>fixture</bbi_image>';
+  const fakeImage = { url: 'data:image/png;base64,AAAA', filename: 'fake.png', format: 'png', revoke() {} };
+  function fixture() {
+    const message = { ...fakeMessage(), swipe_id: 0, swipe_info: [{}] };
+    const memory = [message];
+    let hosted: STMessage[] = [];
+    let chatId = 'fixture-a';
+    const saveChat = vi.fn(async () => { hosted = JSON.parse(JSON.stringify(memory)); });
+    const ctx = {
+      chat: memory, characters: [{ avatar: 'fixture.png', name: 'c' }], characterId: 0,
+      name2: 'c', getCurrentChatId: () => chatId, getRequestHeaders: () => ({}), saveChat,
+      chatMetadata: { integrity: 'fixture-integrity' },
+    } as unknown as STContext;
+    vi.stubGlobal('window', { SillyTavern: { getContext: () => ctx } });
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === '/api/images/upload') {
+        const { filename } = JSON.parse(String(init.body));
+        return Response.json({ path: '/user/images/柏宝绘_c/' + filename });
+      }
+      if (url === '/api/files/upload') return Response.json({ path: 'ignored' });
+      if (url === '/api/chats/get') {
+        expect(JSON.parse(String(init.body)).file_name).toBe('fixture-a');
+        return Response.json(hosted);
+      }
+      throw new Error('unexpected endpoint: ' + url);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return { message, ctx, saveChat, fetchMock, changeChat: (next: string) => { chatId = next; } };
+  }
+
+  it('verifies uploads and retires only the previous same-bound slot on Roll', async () => {
+    const { message, ctx, fetchMock } = fixture();
+    const t = captureFloorImageTarget(ctx, 0, 0)!;
+    const first = await saveImageResult(0, 0, 0, tag, 1, fakeImage, undefined, t);
+    const alt = fakeEntry({ slotSeq: 0, path: '/user/images/柏宝绘_c/bbi_a_1_b-galt.png' });
+    message.extra!.bbiImage = appendEntry(readStore(message)!, 1, promptHash(tag), alt);
+    const otherSlot = await saveImageResult(0, 0, 4, tag, 2, fakeImage, undefined, t);
+    const replacement = await saveImageResult(0, 0, 0, tag, 3, fakeImage, undefined, t);
+    expect(historyEntries(readStore(message), 0, promptHash(tag), 0)).toEqual([replacement]);
+    expect(historyEntries(readStore(message), 0, promptHash(tag), 4)).toEqual([otherSlot]);
+    expect(historyEntries(readStore(message), 1, promptHash(tag), 0)).toEqual([alt]);
+    expect(replacement.replacedPaths).toEqual([first.path.replace(/^\//, '')]);
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/delete'))).toBe(false);
+    await expect(saveImageResult(0, 0, 5, tag, 4, fakeImage, undefined, t)).rejects.toThrow('最多生成 5');
+  });
+
+  it('keeps the old pointer and files when ST silently fails to save replacement', async () => {
+    const { message, ctx, saveChat, fetchMock } = fixture();
+    const t = captureFloorImageTarget(ctx, 0, 0)!;
+    const first = await saveImageResult(0, 0, 0, tag, 1, fakeImage, undefined, t);
+    saveChat.mockResolvedValueOnce(undefined);
+    await expect(saveImageResult(0, 0, 0, tag, 2, fakeImage, undefined, t)).rejects.toThrow('未能核对');
+    expect(historyEntries(readStore(message), 0, promptHash(tag), 0)).toEqual([first]);
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/delete'))).toBe(false);
+  });
+
+  it('refuses an image captured on another chat even with the same floor and Swipe', async () => {
+    const { ctx, changeChat, saveChat, fetchMock } = fixture();
+    const t = captureFloorImageTarget(ctx, 0, 0)!;
+    changeChat('fixture-b');
+    await expect(saveImageResult(0, 0, 0, tag, 2, fakeImage, undefined, t)).rejects.toThrow('已变化');
+    expect(saveChat).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('records only the exact orphan after an in-flight upload loses its floor; reload can recover the receipt', async () => {
+    const receipts = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => receipts.get(key) ?? null,
+      setItem: (key: string, value: string) => { receipts.set(key, value); },
+    });
+    const { ctx, saveChat, fetchMock } = fixture();
+    const target = captureFloorImageTarget(ctx, 0, 0)!;
+    fetchMock.mockImplementationOnce(async (_url, init) => {
+      const { filename } = JSON.parse(String(init.body));
+      // Simulate native delete + resend during upload, at the same numeric floor and Swipe.
+      ctx.chat.splice(0, 1, { ...fakeMessage(), mes: target.message.mes, swipe_id: 0 });
+      return Response.json({ path: '/user/images/柏宝绘_c/' + filename });
+    });
+    await expect(saveImageResult(0, 0, 0, tag, 1, fakeImage, undefined, target)).rejects.toThrow('等待安全回收');
+    expect(saveChat).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/delete'))).toBe(false);
+    vi.resetModules();
+    const journal = await import('./deletionJournal');
+    const saved = journal.readDeletionReceipts();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ id: 'fixture-a', integrity: 'fixture-integrity', state: 'neverAttached' });
+    expect(saved[0].path).toContain('-' + saved[0].generationId + '.');
+    expect(readDeletionReceipts()).toEqual(saved);
+  });
+
+  it('uses the source Swipe stamp rather than a shifted numeric index', () => {
+    const message = { ...fakeMessage(), swipe_id: 0, extra: { bbiImageSwipeId: 'swipe-b',
+      bbiImage: {
+        0: { hash: [fakeEntry({ ownerSwipe: 'swipe-a' })] },
+        1: { hash: [fakeEntry({ ownerSwipe: 'swipe-b' })] },
+      },
+    } };
+    expect(latestEntry(readStore(message), 0, 'hash', 0)?.ownerSwipe).toBe('swipe-b');
+    expect(historyEntries(readStore(message), 0, 'hash', 0)).toHaveLength(1);
+  });
+
+  it('retires owned current-chat refs only with exact saved readback', async () => {
+    const { ctx, message, fetchMock, saveChat } = fixture();
+    const t = captureFloorImageTarget(ctx, 0, 0)!;
+    const first = await saveImageResult(0, 0, 0, tag, 1, fakeImage, undefined, t);
+    const paths = new Set([first.path.replace(/^\//, '')]);
+    saveChat.mockResolvedValueOnce(undefined);
+    await expect(retireActiveImageRefs(ctx, t.key, paths, () => {})).rejects.toThrow('未获服务器确认');
+    expect(historyEntries(readStore(message), 0, promptHash(tag), 0)).toEqual([first]);
+    await retireActiveImageRefs(ctx, t.key, paths, () => {});
+    expect(historyEntries(readStore(message), 0, promptHash(tag), 0)).toEqual([]);
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/delete'))).toBe(false);
   });
 });

@@ -1,18 +1,12 @@
-<script lang="ts">
-import { shallowRef } from 'vue';
-import type { GalleryRetentionSummary } from '@/floor/retention';
-
-const lastCleanup = shallowRef<{ message: string; rules?: string; summary?: GalleryRetentionSummary }>();
-</script>
-
 <script setup lang="ts">
 import { formatBytes } from '@/bytes';
 import Icon from '@/components/Icon.vue';
+import GalleryDiagnostics from '@/components/GalleryDiagnostics.vue';
 import { confirmDialog } from '@/components/confirm';
 import { imageDownloadFileName } from '@/floor/download';
 import { openLightbox } from '@/floor/lightbox';
 import { isImageMissing, markImagesMissing, normalizeImagePath } from '@/floor/missingImages';
-import { imageRetentionProgress, imageRetentionStatus, retentionResultText, runImageRetention } from '@/floor/retention';
+import { diagnoseImageRetention, imageRetentionProgress, imageRetentionStatus, retentionResultText, runImageRetention, type RetentionDiagnostic } from '@/floor/retention';
 import { deleteImageFileOnly, readStore, sidecarPathFor, type BbiImageSidecar } from '@/floor/storage';
 import { formatGenerationMeta, type GenerationMeta } from '@/generationMeta';
 import { mapLimit } from '@/pool';
@@ -20,7 +14,7 @@ import { settings } from '@/state/settings';
 import { getContext } from '@/st/context';
 import { formatPromptText, parseImageTagContent } from '@/st/imageTagRegex';
 import { ARTIST_PREVIEW_FOLDER, listUserImageFolders, listUserImages, probeUserImage } from '@/st/images';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, shallowRef } from 'vue';
 
 /**
  * 图库页 —— 按角色名分组浏览已生成的图片（GALLERY-STORAGE-DESIGN.md）。
@@ -81,7 +75,7 @@ const error = ref('');
 /** 部分目录读取失败的条数:整页不失败,但要如实说明少了几组。 */
 const partialFailed = ref(0);
 const query = ref('');
-const showUnmatched = ref(false);
+const lastCleanup = shallowRef<{ message: string }>();
 
 /**
  * 静态路由 /user/images/* 服务端做 decodeURIComponent(users.js createRouteHandler),
@@ -309,21 +303,11 @@ const totalSizeText = computed(() => {
   return bytes ? formatBytes(bytes) : '';
 });
 
-const unmatchedGroups = computed(() => {
-  const unmatched = lastCleanup.value?.summary?.unmatched;
-  if (!unmatched?.size) return [];
-  return groups.value
-    .map(group => ({ ...group, images: group.images.filter(image => unmatched.has(image.key)) }))
-    .filter(group => group.images.length > 0);
-});
-
 const filtered = computed(() => {
-  const source = showUnmatched.value ? unmatchedGroups.value : groups.value;
   const q = query.value.trim().toLowerCase();
-  return q ? source.filter(group => group.name.toLowerCase().includes(q)) : source;
+  return q ? groups.value.filter(group => group.name.toLowerCase().includes(q)) : groups.value;
 });
 
-const unmatchedCount = computed(() => unmatchedGroups.value.reduce((n, group) => n + group.images.length, 0));
 const totalImages = computed(() => groups.value.reduce((n, g) => n + g.images.length, 0));
 
 /* 默认折叠,仅记录手动展开的分组。旧 collapsed 列表不能反推哪些组是手动展开的。 */
@@ -401,13 +385,6 @@ function toggleSelecting(): void {
   if (!selecting.value) selected.value = new Set();
 }
 
-function selectAllUnmatched(): void {
-  if (!showUnmatched.value || !unmatchedCount.value || deleting.value || imageRetentionProgress.value) return;
-  query.value = '';
-  selected.value = new Set(unmatchedGroups.value.flatMap(group => group.images.map(image => image.key)));
-  selecting.value = true;
-}
-
 function toggleSelected(image: GalleryImage): void {
   const next = new Set(selected.value);
   if (next.has(image.key)) next.delete(image.key);
@@ -454,12 +431,11 @@ async function deleteSelected(): Promise<void> {
     .filter(image => selected.value.has(image.key));
   if (!targets.length) return;
 
-  const description = showUnmatched.value ? '未匹配图片' : '图片';
+  const description = '图片';
   const ok = await confirmDialog({
     title: `删除 ${targets.length} 张${description}`,
     text:
       `将从磁盘删除这 ${targets.length} 张${description}及其提示词侧写文件，无法恢复。\n\n` +
-      (showUnmatched.value ? '未匹配的图片也可能有独立保存的图，请确认选中范围。\n\n' : '') +
       '聊天记录不会被改动：楼层卡片会显示「图片文件已删除」并退回可重新生成的状态。',
     confirmText: '删除',
     tone: 'danger',
@@ -503,36 +479,59 @@ async function deleteSelected(): Promise<void> {
   }
 }
 
-async function cleanupOldImages(): Promise<void> {
-  if (imageRetentionProgress.value || selecting.value || deleting.value || !settings.enabled) return;
-  lastCleanup.value = undefined;
-  showUnmatched.value = false;
-  let summary: GalleryRetentionSummary | undefined;
+const diagnosticsOpen = ref(false);
+const diagnosing = ref(false);
+const diagnostic = shallowRef<RetentionDiagnostic>();
+const diagnosticError = ref('');
+const diagnosticRules = computed(() => {
+  const { keepFloors, idleDays } = settings.storage.retention;
+  return `最近 ${keepFloors} 个 AI 楼 · 每楼至多 5 张 · 闲置 ${idleDays} 天。`;
+});
+const diagnosticRoles = computed(() => new Map(groups.value.flatMap(group =>
+  group.images.map(image => [normalizeImagePath(image.key), group.name] as const))));
+async function scanDiagnostics(): Promise<void> {
+  if (diagnosing.value || imageRetentionProgress.value || deleting.value || loading.value) return;
+  diagnosticsOpen.value = true;
+  diagnosing.value = true;
+  diagnosticError.value = '';
+  diagnostic.value = undefined;
   try {
-    const policy = { ...settings.storage.retention };
+    const paths = groups.value.flatMap(group => group.images.map(image => image.key));
+    diagnostic.value = await diagnoseImageRetention({ ...settings.storage.retention, cleanUnmatched: false }, paths);
+  } catch {
+    diagnosticError.value = '诊断未完成；没有删除图片。';
+  } finally {
+    diagnosing.value = false;
+  }
+}
+
+async function cleanupOldImages(): Promise<void> {
+  if (imageRetentionProgress.value || selecting.value || deleting.value || diagnosing.value || !settings.enabled || !diagnostic.value?.cleanable || partialFailed.value > 0) return;
+  lastCleanup.value = undefined;
+  try {
+    const policy = { ...settings.storage.retention, cleanUnmatched: false };
     const rules = `每个活跃聊天保留最近 ${policy.keepFloors} 个 AI 楼的插图，闲置满 ${policy.idleDays} 天的聊天保留最后一个有图楼。`;
     const paths = groups.value.flatMap(group => group.images.map(image => image.key));
-    const result = await runImageRetention(policy, async (count, gallerySummary) => {
-      summary = gallerySummary;
+    const result = await runImageRetention(policy, async count => {
       if (!count) {
-        lastCleanup.value = { message: '没有符合已保存规则的旧图。', rules, summary };
+        lastCleanup.value = { message: '没有符合已保存规则的旧图。' };
         return false;
       }
-      const unmatched = policy.cleanUnmatched ? gallerySummary?.unmatched.size ?? 0 : 0;
       return confirmDialog({
         title: '清理旧图',
-        text: `找到 ${count} 张旧图${unmatched ? `（其中 ${unmatched} 张没有楼层记录）` : ''}。${rules}确认后删除这些图片文件。`,
+        text: `重新核对后，找到 ${count} 张可清理的旧图。${rules}只处理确认归属的图片；删除不可恢复。`,
         confirmText: '清理这批旧图',
         tone: 'danger',
       });
     }, paths);
     if (result) {
       const message = retentionResultText(result);
-      lastCleanup.value = { message, rules, summary };
+      lastCleanup.value = { message };
+      diagnostic.value = undefined;
       if (result.failed || result.interrupted || result.reclassified) toastr.warning(message, '柏宝绘');
       else toastr.success(message, '柏宝绘');
     } else if (!lastCleanup.value) {
-      lastCleanup.value = { message: '已取消清理。', rules, summary };
+      lastCleanup.value = { message: '已取消清理。' };
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -570,10 +569,10 @@ async function open(image: GalleryImage): Promise<void> {
   <section class="bbi-page">
     <div class="bbi-page-head">
       <h2 class="bbi-title bbi-title-sub">图库</h2>
-      <div class="gal-head-actions">
-        <button class="bbi-btn bbi-btn-sm" type="button" :disabled="loading || selecting || deleting || !!imageRetentionProgress || !settings.enabled" @click="cleanupOldImages">
+      <div v-if="!diagnosticsOpen" class="gal-head-actions">
+        <button class="bbi-btn bbi-btn-sm" type="button" :disabled="loading || selecting || deleting || diagnosing || !!imageRetentionProgress" @click="scanDiagnostics">
           <Icon v-if="imageRetentionProgress && imageRetentionProgress.phase !== 'confirming'" name="refresh" class="bbi-spin" />
-          <span role="status">{{ imageRetentionStatus || '清理旧图' }}</span>
+          <span role="status">{{ imageRetentionStatus || (diagnosing ? '诊断中…' : '清理诊断') }}</span>
         </button>
         <button class="gal-icon-btn" type="button" title="重新读取" :disabled="loading || !!imageRetentionProgress" @click="load">
           <Icon name="refresh" />
@@ -582,6 +581,22 @@ async function open(image: GalleryImage): Promise<void> {
     </div>
     <hr class="bbi-rule" />
 
+    <template v-if="diagnosticsOpen">
+      <GalleryDiagnostics
+        :diagnostic="diagnostic"
+        :role-names="diagnosticRoles"
+        :busy="diagnosing || !!imageRetentionProgress"
+        :error="diagnosticError"
+        :rules="diagnosticRules"
+        :can-clean="settings.enabled && !partialFailed"
+        @scan="scanDiagnostics"
+        @clean="cleanupOldImages"
+        @back="diagnosticsOpen = false"
+      />
+      <p v-if="partialFailed" class="gal-warn">有 {{ partialFailed }} 个角色目录读取失败；诊断仅覆盖已读取的图片，本次不可批量清理。</p>
+      <p v-if="lastCleanup && !imageRetentionProgress" role="status">{{ lastCleanup.message }}</p>
+    </template>
+    <template v-else>
     <!-- 工具条:只搜角色名(文件名是哈希,搜了没意义) -->
     <div class="gal-toolbar">
       <input v-model="query" class="bbi-input gal-search" placeholder="搜索角色名" />
@@ -601,30 +616,6 @@ async function open(image: GalleryImage): Promise<void> {
           · {{ totalSizeText }}<span v-if="measuring" class="gal-measuring">+</span>
         </template>
       </span>
-    </div>
-
-    <div v-if="lastCleanup && !imageRetentionProgress" class="gal-cleanup-summary">
-      <p role="status">{{ lastCleanup.message }}</p>
-      <p v-if="lastCleanup.rules">{{ lastCleanup.rules }}</p>
-      <template v-if="lastCleanup.summary">
-        <p>上次扫描的图库图片中，有 {{ lastCleanup.summary.retained }} 张按规则保留，{{ lastCleanup.summary.unmatched.size }} 张未匹配到柏宝绘楼层记录。</p>
-        <div v-if="lastCleanup.summary.unmatched.size" class="gal-cleanup-actions">
-          <button
-            type="button"
-            class="bbi-btn bbi-btn-sm"
-            :aria-pressed="showUnmatched"
-            :disabled="selecting || deleting"
-            @click="showUnmatched = !showUnmatched"
-          >{{ showUnmatched ? '显示全部图片' : '查看未匹配图片' }}</button>
-          <button
-            v-if="showUnmatched && unmatchedCount"
-            type="button"
-            class="bbi-btn bbi-btn-sm"
-            :disabled="deleting || (selecting && selectedCount === unmatchedCount)"
-            @click="selectAllUnmatched"
-          >全选未匹配（{{ unmatchedCount }} 张）</button>
-        </div>
-      </template>
     </div>
 
     <!-- 选择态操作条:紧跟工具条、sticky 吸顶。
@@ -675,7 +666,7 @@ async function open(image: GalleryImage): Promise<void> {
     </div>
 
     <p v-else-if="!filtered.length" class="gal-state-inline">
-      {{ showUnmatched ? '当前列表没有上次扫描未匹配到的图片。' : `没有匹配「${query}」的角色。` }}
+      {{ `没有匹配「${query}」的角色。` }}
     </p>
 
     <div v-else class="gal-groups">
@@ -757,6 +748,7 @@ async function open(image: GalleryImage): Promise<void> {
       </section>
     </div>
 
+    </template>
   </section>
 </template>
 
@@ -827,25 +819,6 @@ async function open(image: GalleryImage): Promise<void> {
   border-color: var(--bbi-accent);
   color: var(--bbi-accent);
   background: var(--bbi-surface-2);
-}
-
-.gal-cleanup-summary {
-  margin-bottom: 12px;
-  padding: 8px 12px;
-  border-radius: var(--bbi-radius-sm);
-  background: var(--bbi-surface-2);
-  font-size: 12px;
-}
-.gal-cleanup-summary p {
-  margin: 0 0 6px;
-}
-.gal-cleanup-summary p:last-child {
-  margin-bottom: 0;
-}
-.gal-cleanup-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .gal-warn {

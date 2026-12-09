@@ -5,6 +5,8 @@
 > `NAI-PRESET-DESIGN.md`(NAI 预设化方案,待定稿)。
 > 面向第三方插件作者的接口文档是 `PUBLIC_API.md`(**对外契约,改接口必须同批改它**)。
 
+> 二改的旧图保留、绘图白名单和 Tag 请求传输以 [二改维护交接](docs/maintenance-retention-context.md) 为准；下文相应模块的旧组装细节仅作背景。
+
 ## 1. 这是什么
 
 柏宝绘是 SillyTavern(ST)的第三方生图扩展:

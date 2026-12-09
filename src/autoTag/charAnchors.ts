@@ -1,4 +1,4 @@
-import { requestCompletion, requestViaMainApi, type ChatMsg } from '@/api/client';
+import { requestViaExplicitDrawingApi, type ChatMsg } from '@/api/client';
 import {
   CHAR_TAG_FIELD_LABELS,
   CHAR_TAG_FIELDS,
@@ -50,13 +50,16 @@ export function formatEntryForPrompt(entry: CharTagEntry, locked = false): strin
  * 库文本:发给 AI 的角色库部分。AI 依据它决定 changes,并在 tag/nl 中照抄对应字段;
  * 名单与字段值都由插件生成,AI 只读。锁定名(全局库)带 [locked] 标记并在头部声明不可变。
  */
-export function buildLibraryText(entries: CharTagEntry[], lockedNames?: ReadonlySet<string>): string {
+export function buildLibraryText(entries: CharTagEntry[], lockedNames?: ReadonlySet<string>, constraintRoles?: ReadonlySet<string>): string {
   if (!entries.length) return '';
   const lines = entries.map(entry => formatEntryForPrompt(entry, lockedNames?.has(entry.name) ?? false));
+  const constraints = entries.flatMap(entry => constraintRoles?.has(entry.name) && entry.appearanceConstraintEnabled === true && entry.appearanceConstraint
+    ? [JSON.stringify({name: entry.name, constraint: entry.appearanceConstraint})] : []);
+  const ruleBlock = constraints.length ? '\n【已涉及角色的长期绘图约束｜只用于对应角色，不视作字段标签】\n' + constraints.join('\n') : '';
   const lockedNote = lockedNames?.size
-    ? '; entries marked [locked] are global and immutable: never report changes for them, always copy their fields as-is'
+    ? '; entries marked [locked] are not editable by background updates: never report changes for them, always copy their fields as-is'
     : '';
-  return `【角色固定外貌库】[system-maintained; copy fields verbatim into character prompts${lockedNote}]\n${lines.join('\n')}`;
+  return `【角色固定外貌库】[system-maintained; copy fields verbatim into character prompts${lockedNote}]\n${lines.join('\n')}${ruleBlock}`;
 }
 
 /** 旧接口兼容:runner 之外仍有调用方依赖锚定文本形态。 */
@@ -151,9 +154,7 @@ export async function generateCharTags(
     },
   ];
   const channel = getTagGenChannel();
-  const raw = channel
-    ? await requestCompletion(channel, messages, { signal, source: '角色外貌转换' })
-    : await requestViaMainApi(messages, { signal, source: '角色外貌转换' });
+  const raw = await requestViaExplicitDrawingApi(messages, { channel: channel ?? undefined, signal, source: '角色外貌转换' });
   const parsed = parseConvertedTags(raw);
   const out: ConvertedChar[] = [];
   for (const c of chars) {
@@ -180,8 +181,9 @@ export interface ResolvedCharAnchors {
 export function resolveCharAnchors(
   entriesBefore: CharTagEntry[],
   lockedNames?: ReadonlySet<string>,
+  constraintRoles?: ReadonlySet<string>,
 ): ResolvedCharAnchors {
-  const text = buildLibraryText(entriesBefore, lockedNames);
+  const text = buildLibraryText(entriesBefore, lockedNames, constraintRoles);
   return { text: text || null, entries: entriesBefore };
 }
 

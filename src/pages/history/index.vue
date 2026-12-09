@@ -31,6 +31,7 @@ interface Segment {
   /** 行首标签:system / user / assistant / 返回 / 正向提示词 … */
   label: string;
   text: string;
+  inputEstimate?: number;
 }
 
 const filter = ref<Filter>('all');
@@ -92,7 +93,11 @@ function tokenTitle(record: LlmRecord): string {
 /** 把一条记录摊成「按顺序的若干段」——展开区就是照这个顺序渲染的。 */
 function segments(record: HistoryRecord): Segment[] {
   if (record.kind === 'llm') {
-    const out: Segment[] = record.messages.map(m => ({ label: m.role, text: m.content }));
+    const out: Segment[] = record.messages.map(m => ({
+      label: m.contextSource ? `${m.contextSource} · ${m.role}` : m.role,
+      text: m.content,
+      inputEstimate: m.estimatedInputTokens,
+    }));
     if (record.response) out.push({ label: '返回', text: record.response });
     return out;
   }
@@ -106,6 +111,16 @@ function segments(record: HistoryRecord): Segment[] {
   }
   if (record.negative) out.push({ label: '负面', text: record.negative });
   return out;
+}
+
+function drawingSourceTotals(record: LlmRecord): [string, number][] {
+  const totals = new Map<string, number>();
+  for (const message of record.messages) {
+    if (!message.contextSource) continue;
+    totals.set(message.contextSource, (totals.get(message.contextSource) ?? 0)
+      + (message.estimatedInputTokens ?? roughTokens(message.content)));
+  }
+  return [...totals];
 }
 
 /** 行内预览:压掉换行,长的靠 CSS 省略号截断。 */
@@ -213,6 +228,13 @@ function copyAll(record: HistoryRecord): void {
           这里用 ST 主界面当前模型的分词器估的，与本渠道模型未必一致。
         </p>
 
+        <details v-if="record.kind === 'llm' && record.messages.some(m => m.contextSource)" class="bbi-source-totals">
+          <summary>绘图请求来源 · Token 粗估</summary>
+          <ul>
+            <li v-for="[source, tokens] in drawingSourceTotals(record)" :key="source">{{ source }}：≈{{ tokens.toLocaleString() }}</li>
+          </ul>
+        </details>
+
         <!-- 按顺序的提示词列表:与设置页「自定义提示词」同款行 -->
         <ul class="bbi-prompt-list">
           <li v-for="(seg, i) in segments(record)" :key="i">
@@ -226,7 +248,7 @@ function copyAll(record: HistoryRecord): void {
               <span
                 class="bbi-prompt-len"
                 title="本段 token 粗估（本地按字符估算，仅供段间比较，与标题行的真实用量口径不同）"
-              >≈{{ roughTokens(seg.text).toLocaleString() }}</span>
+              >≈{{ (seg.inputEstimate ?? roughTokens(seg.text)).toLocaleString() }}</span>
               <Icon name="eye" class="bbi-prompt-edit" />
             </button>
           </li>
@@ -269,6 +291,10 @@ function copyAll(record: HistoryRecord): void {
 </template>
 
 <style scoped>
+.bbi-source-totals { margin: 8px 0; color: var(--bbi-ink-soft); font-size: .9em; overflow-wrap: anywhere; }
+.bbi-source-totals summary { cursor: pointer; }
+.bbi-source-totals ul { margin: 5px 0; padding-inline-start: 1.25rem; }
+
 /* —— 计数药丸:与角色页/设置页同款观感 —— */
 .bbi-count {
   border: 0;

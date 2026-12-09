@@ -48,9 +48,9 @@ describe('book memory', () => {
     expect(memory).not.toBeNull();
     expect(memory!.timing).toBe('before_latest');
     const text = memory!.text;
-    expect(text).toContain('主角:性别:女；年龄:22；身份:剑士；外貌:黑色长发；着装:红斗篷；状态:左臂缠着绷带');
-    expect(text).toContain('阿黛尔(女·28·归雁客栈掌柜) —— 与主角:挚友 〔外貌:银色短发;着装:青衫;状态:脸色苍白;在:归雁客栈二楼〕');
-    expect(text).toContain('铁匠老周(男·铁匠) 〔外貌:络腮胡;着装:皮围裙〕');
+    expect(text).toContain('主角:性别:女；年龄:22；外貌:黑色长发；着装:红斗篷；状态:左臂缠着绷带');
+    expect(text).toContain('阿黛尔(女·28) 〔外貌:银色短发;着装:青衫;状态:脸色苍白〕');
+    expect(text).toContain('铁匠老周(男) 〔外貌:络腮胡;着装:皮围裙〕');
     expect(text).not.toContain('路人甲');
     // 与画面无关的内容一律不注入
     expect(text).not.toContain('当前时间');

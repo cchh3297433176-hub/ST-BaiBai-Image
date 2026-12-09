@@ -16,7 +16,7 @@ export const DEFAULT_IMAGE_RETENTION: ImageRetentionPolicy = {
   enabled: false,
   keepFloors: 10,
   idleDays: 30,
-  cleanUnmatched: true,
+  cleanUnmatched: false,
 };
 
 export function normalizeImageRetention(raw: Partial<ImageRetentionPolicy> = {}): ImageRetentionPolicy {
@@ -26,8 +26,8 @@ export function normalizeImageRetention(raw: Partial<ImageRetentionPolicy> = {})
     enabled: raw.enabled === true,
     keepFloors: positiveInt(raw.keepFloors, DEFAULT_IMAGE_RETENTION.keepFloors),
     idleDays: positiveInt(raw.idleDays, DEFAULT_IMAGE_RETENTION.idleDays),
-    // 旧配置没有这个字段：默认开启。手动清理本来就要弹确认，自动清理则是用户主动开的功能。
-    cleanUnmatched: raw.cleanUnmatched !== false,
+    // 旧界面兼容字段，只用于诊断；未关联文件从不自动成为候选。
+    cleanUnmatched: raw.cleanUnmatched === true,
   };
 }
 
@@ -40,7 +40,7 @@ export function firstRetainedFloor(chat: readonly STMessage[], keepFloors: numbe
   return 0;
 }
 
-function ownedImagePath(value: unknown): string | undefined {
+export function ownedImagePath(value: unknown): string | undefined {
   if (typeof value !== 'string') return;
   const path = normalizeImagePath(value);
   // 目录和文件名同时核对。公开接口存图用同一目录，但不写入楼层 bbiImage。
@@ -49,21 +49,79 @@ function ownedImagePath(value: unknown): string | undefined {
   }
 }
 
-function storedPaths(extra: Record<string, unknown> | undefined): string[] {
-  const paths: string[] = [];
-  const store = extra?.bbiImage;
-  if (!store || typeof store !== 'object') return paths;
-  for (const swipe of Object.values(store)) {
-    if (!swipe || typeof swipe !== 'object') continue;
-    for (const entries of Object.values(swipe)) {
-      if (!Array.isArray(entries)) continue;
-      for (const entry of entries) {
-        const path = ownedImagePath(entry?.path);
-        if (path) paths.push(path);
+export const MAX_FLOOR_IMAGE_SLOTS = 5;
+
+export interface MetadataImageEntry {
+  path: string;
+  swipe: number;
+  slot?: number;
+  createdAt: number;
+  generationId?: string;
+  ownerChat?: string;
+  replacedPaths: string[];
+}
+
+/** Read only gallery metadata; de-duplicate ST's active-swipe copy of the same pointer. */
+export function metadataImageEntries(message: STMessage): MetadataImageEntry[] {
+  const records = new Map<string, MetadataImageEntry>();
+  const swipeByStamp = new Map<string, number>();
+  for (const [index, swipe] of (message.swipe_info ?? []).entries()) {
+    const stamp = swipe?.extra?.bbiImageSwipeId;
+    if (typeof stamp === 'string') swipeByStamp.set(stamp, index);
+  }
+  const stamp = message.extra?.bbiImageSwipeId;
+  if (typeof stamp === 'string') swipeByStamp.set(stamp, Number(message.swipe_id ?? 0));
+  const scan = (extra: Record<string, unknown> | undefined) => {
+    const store = extra?.bbiImage;
+    if (!store || typeof store !== 'object') return;
+    for (const [swipe, bucket] of Object.entries(store)) {
+      if (!/^(0|[1-9]\d*)$/.test(swipe) || !bucket || typeof bucket !== 'object') continue;
+      for (const entries of Object.values(bucket)) {
+        if (!Array.isArray(entries)) continue;
+        for (const entry of entries) {
+          const path = ownedImagePath(entry?.path);
+          if (!path) continue;
+          const row: MetadataImageEntry = {
+            path, swipe: swipeByStamp.get(entry.ownerSwipe) ?? Number(swipe),
+            slot: Number.isSafeInteger(entry.slotSeq) && entry.slotSeq >= 0 ? entry.slotSeq : undefined,
+            createdAt: Number.isFinite(entry.createdAt) ? entry.createdAt : 0,
+            generationId: typeof entry.generationId === 'string' ? entry.generationId : undefined,
+            ownerChat: typeof entry.ownerChat === 'string' ? entry.ownerChat : undefined,
+            replacedPaths: Array.isArray(entry.replacedPaths)
+              ? [...new Set<string>(entry.replacedPaths.map(ownedImagePath).filter((p: string | undefined): p is string => Boolean(p)))]
+              : [],
+          };
+          const key = JSON.stringify([row.swipe, path]);
+          const previous = records.get(key);
+          if (!previous || row.createdAt > previous.createdAt) records.set(key, row);
+        }
       }
     }
+  };
+  scan(message.extra);
+  for (const swipe of message.swipe_info ?? []) scan(swipe?.extra);
+  return [...records.values()];
+}
+
+/** Preserve ST's native attachment references; they are not plugin-owned disposable outputs. */
+export function nativeImageReferences(message: STMessage): string[] {
+  const paths = new Set<string>();
+  for (const extra of [message.extra, ...(message.swipe_info ?? []).map(s => s?.extra)]) {
+    if (!extra) continue;
+    const candidates = [extra.image, ...(Array.isArray(extra.media) ? extra.media.map(item => item?.url) : [])];
+    for (let candidate of candidates) {
+      if (typeof candidate === 'string' && /^https?:/i.test(candidate)) {
+        try {
+          const url = new URL(candidate);
+          if (typeof location === 'undefined' || url.origin !== location.origin) continue;
+          candidate = url.pathname;
+        } catch { continue; }
+      }
+      const path = ownedImagePath(candidate);
+      if (path) paths.add(path);
+    }
   }
-  return paths;
+  return [...paths];
 }
 
 export interface ImageReferencePlan {
@@ -86,9 +144,9 @@ export function planChatRetention(
   let keptIdleFloor = false;
   for (let i = chat.length - 1; i >= 0; i--) {
     const message = chat[i];
-    const paths = storedPaths(message.extra);
-    for (const swipe of message.swipe_info ?? []) {
-      for (const path of storedPaths(swipe?.extra)) paths.push(path);
+    const paths = metadataImageEntries(message).map(entry => entry.path);
+    for (const path of nativeImageReferences(message)) {
+      if (!plan.candidates || plan.candidates.has(path)) plan.keep.add(path);
     }
     if (!paths.length) continue;
     let keep = true;

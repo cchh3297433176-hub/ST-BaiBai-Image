@@ -1,4 +1,4 @@
-import { requestCompletion, requestViaMainApi, requestViaPreset } from '@/api/client';
+import { requestViaExplicitDrawingApi } from '@/api/client';
 import { readBookMemory } from '@/autoTag/bookMemory';
 import {
   applyPositionedCharRefs,
@@ -19,7 +19,7 @@ import {
 } from '@/autoTag/focusPlan';
 import { resolveTagGenSelection } from '@/autoTag/presetMode';
 import { beginGeneration, clearGeneration, consumeGeneration } from '@/autoTag/generationGate';
-import { autoTagProfile, buildAutoTagMessages, buildPresetWorldInfoScanPrompts } from '@/autoTag/prompt';
+import { autoTagProfile, buildAutoTagMessages } from '@/autoTag/prompt';
 import { rebaseImagePositions, type RebaseReport } from '@/autoTag/rebase';
 import { buildSlotTaskNote } from '@/autoTag/slotPlan';
 import {
@@ -389,14 +389,20 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
   };
 
   try {
-    const memory = readBookMemory(floor, context.chat[floor]?.mes ?? '', context.name1);
+    const sources = settings.autoTag.contextSources;
+    const memory = sources?.horae === false ? null : readBookMemory(floor, sources?.chat === false ? '' : context.chat[floor]?.mes ?? '', context.name1);
     // 单槽重写:库文本要包含本楼已落档的增量(首次全量分析建的档),否则 AI 会把
     // 已建档角色当新人重写。charTagsBeforeFloor(floor + 1) 正好含本楼(swipe 匹配时生效)。
     const entriesBefore = slot ? charTagsBeforeFloor(floor + 1) : charTagsBeforeFloor(floor);
     // 锁定名(全局库 ⊖ 本聊天基线):AI 的 changes 对这些名字一律无效,库文本里带 [locked] 标记
     const lockedNames = lockedCharTagNames();
     // 纯本地渲染:建档由主请求在同一次输出里完成(changes 的 field="new")
-    const anchors = resolveCharAnchors(entriesBefore, lockedNames);
+    const constraintRoles = new Set(memory?.roles.map(role => role.name) ?? []);
+    const roleText = sources?.chat === false ? '' : preparedTarget.promptText;
+    for (const entry of entriesBefore) {
+      if (entry.appearanceConstraintEnabled === true && entry.appearanceConstraint && entry.name.length > 1 && roleText.includes(entry.name)) constraintRoles.add(entry.name);
+    }
+    const anchors = resolveCharAnchors(entriesBefore, lockedNames, constraintRoles);
     // 单槽重写:协议强制「恰好 1 张」,并把该槽位当前提示词与其余槽位摘要带给模型
     // (锚住同一个画面、别抢别人的画面)。min/max 要同时覆盖 build 的规则文案与下面的
     // parse 校验,只改一处会自相矛盾。选段同理:恰好每组一张。
@@ -422,7 +428,9 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       memory,
       preparedTarget,
       anchors.text,
-      slot
+      sources?.chat === false && (slot || focusGroups)
+        ? ''
+        : slot
         ? buildSlotTaskNote(rawSource, slot.seq)
         : focusGroups
           ? buildFocusTaskNote(focusGroups, profile.comic)
@@ -431,9 +439,6 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       tagGenMode,
       focusGroups?.length ?? 0,
     );
-    const wiScanPrompts = usePreset
-      ? buildPresetWorldInfoScanPrompts(context, floor, promptOptions.contextMessages)
-      : undefined;
     const channel = getTagGenChannel();
     // 失败重试:请求异常与「返回无法解析/校验不通过」都视为可重试的异常(后者常见于模型没遵守协议);
     // 中止信号立即收手,不消耗重试。parseImagePlan 对坏输出抛错,「无画面」则是正常返回空数组。
@@ -485,28 +490,10 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
           : retries > 0
             ? `自动 tag(第 ${floor} 楼 · 第 ${attempt + 1} 次)`
             : `自动 tag(第 ${floor} 楼)`;
-        if (usePreset) {
-          await requestViaPreset(messages, {
-            signal: controller.signal,
-            source,
-            validate,
-            presetName,
-            channel: channel ?? undefined,
-            worldInfoScanPrompts: wiScanPrompts,
-          });
-        } else if (channel) {
-          await requestCompletion(channel, messages, {
-            signal: controller.signal,
-            source,
-            validate,
-          });
-        } else {
-          await requestViaMainApi(messages, {
-            signal: controller.signal,
-            source,
-            validate,
-          });
-        }
+        await requestViaExplicitDrawingApi(messages, {
+          signal: controller.signal, source, validate, channel: channel ?? undefined,
+          usePreset, presetName,
+        });
         if (controller.signal.aborted) {
           processed.delete(identity);
           return;

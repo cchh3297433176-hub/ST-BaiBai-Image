@@ -3,6 +3,7 @@ import BbiSelect from '@/components/BbiSelect.vue';
 import BbiTextarea from '@/components/BbiTextarea.vue';
 import Collapsible from '@/components/Collapsible.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import DrawingWorldBooks from '@/components/DrawingWorldBooks.vue';
 import Icon from '@/components/Icon.vue';
 import ImageRetention from '@/components/ImageRetention.vue';
 import ModalMask from '@/components/ModalMask.vue';
@@ -107,8 +108,8 @@ const tagGenModeSel = computed<string>({
 });
 const TAG_GEN_MODE_OPTIONS = [
   { value: 'independent', label: '独立组装提示词' },
-  { value: 'current-preset', label: '使用 ST 当前预设' },
-  { value: 'named-preset', label: '使用指定预设' },
+  { value: 'current-preset', label: '沿用 ST 当前预设参数' },
+  { value: 'named-preset', label: '沿用指定预设参数' },
 ];
 const stPresetNames = ref<string[]>([]);
 function refreshStPresetNames(): void {
@@ -207,7 +208,7 @@ const TAG_PROMPT_METAS: TagPromptMeta[] = [
   {
     key: 'jailbreak',
     label: '破限词',
-    hint: '仅在独立组装模式下作为置顶 system 附加，降低拒答率；使用 ST 当前预设时由该预设自己的破限生效。留空则用内置默认（与柏宝书同款文本）。',
+    hint: '附加到柏宝绘的绘图请求，不读取酒馆预设条目。留空使用内置默认。',
     builtin: DEFAULT_JAILBREAK_PROMPT,
     macros: [],
   },
@@ -417,77 +418,6 @@ function toggleExcluded(name: string) {
   const idx = list.indexOf(name);
   if (idx >= 0) list.splice(idx, 1);
   else list.push(name);
-}
-
-/* —— 排除世界书:tag 生成副 API 不带这些整本世界书的条目。复刻排除角色的搜索+勾选弹窗;
-   世界书名从 ST 的 getWorldInfoNames()(全部已加载的世界书文件)取。 —— */
-const excludeWorldOpen = ref(false);
-const excludeWorldSearch = ref('');
-
-// 旧版 ST(如 1.13.5)的 getContext() 没有 getWorldInfoNames,退而从主页面世界书
-// 下拉框 #world_editor_select 读选项文本(value="" 是占位项,跳过)。
-function readWorldNamesFromDom(): string[] {
-  const opts = document.querySelectorAll<HTMLOptionElement>('#world_editor_select option');
-  const out: string[] = [];
-  for (const o of opts) {
-    if (o.value !== '' && o.textContent) out.push(o.textContent);
-  }
-  return out;
-}
-
-// 弹窗打开时一次性取世界书名(去重去空、按名排序);关闭后不持有。
-const worldNames = computed<string[]>(() => {
-  if (!excludeWorldOpen.value) return [];
-  const getNames = getContext()?.getWorldInfoNames;
-  const names = getNames ? getNames() : readWorldNamesFromDom();
-  const seen = new Set<string>();
-  for (const n of names) {
-    const t = n?.trim();
-    if (t) seen.add(t);
-  }
-  return [...seen].sort((a, b) => a.localeCompare(b, 'zh'));
-});
-
-const filteredWorldNames = computed<string[]>(() => {
-  const q = excludeWorldSearch.value.trim().toLowerCase();
-  if (!q) return worldNames.value;
-  return worldNames.value.filter(n => n.toLowerCase().includes(q));
-});
-
-function openExcludeWorld() {
-  excludeWorldSearch.value = '';
-  excludeWorldOpen.value = true;
-}
-function closeExcludeWorld() {
-  excludeWorldOpen.value = false;
-}
-function isWorldExcluded(name: string): boolean {
-  return settings.excludes.excludedWorldNames.includes(name);
-}
-function toggleWorldExcluded(name: string) {
-  const list = settings.excludes.excludedWorldNames;
-  const idx = list.indexOf(name);
-  if (idx >= 0) list.splice(idx, 1);
-  else list.push(name);
-}
-
-/* —— 排除世界书条目:按条目名(comment)过滤,复刻清洗标签的输入框+chips。
-   规则当正则,普通名字即包含匹配;编译失败降级子串。 —— */
-const wiPatternDraft = ref('');
-function addWiPattern() {
-  const pat = wiPatternDraft.value.trim();
-  if (!pat) {
-    wiPatternDraft.value = '';
-    return;
-  }
-  if (!settings.excludes.excludedWorldInfoPatterns.includes(pat)) {
-    settings.excludes.excludedWorldInfoPatterns.push(pat);
-  }
-  wiPatternDraft.value = '';
-}
-function removeWiPattern(pat: string) {
-  const idx = settings.excludes.excludedWorldInfoPatterns.indexOf(pat);
-  if (idx >= 0) settings.excludes.excludedWorldInfoPatterns.splice(idx, 1);
 }
 
 /* —— 自定义清洗标签:用户填标签名(如 snow),清洗正文时把 <snow>…</snow> 整块删掉。
@@ -734,8 +664,8 @@ async function confirmUpdate() {
                 <BbiSelect v-model="tagGenPresetSel" :options="TAG_GEN_PRESET_OPTIONS" aria-label="主 API 生成 tag 使用的 ST 预设" />
               </div>
             </div>
-            <p v-if="settings.apiPresets.mainApi.mode === 'current-preset'" class="bbi-field-hint">使用当前预设进行生成tag</p>
-            <p v-else-if="settings.apiPresets.mainApi.mode === 'named-preset'" class="bbi-field-hint">使用指定预设进行生成tag</p>
+            <p v-if="settings.apiPresets.mainApi.mode === 'current-preset'" class="bbi-field-hint">仅沿用当前预设参数，不发送预设条目。</p>
+            <p v-else-if="settings.apiPresets.mainApi.mode === 'named-preset'" class="bbi-field-hint">主 API 无法安全套用指定预设。请先指派绘图副 API，再在该渠道设置指定预设。</p>
             <p v-else class="bbi-field-hint">由插件独立组装提示词</p>
           </template>
           <p v-else class="bbi-field-hint">提示词方式在所选渠道的编辑窗口中设置</p>
@@ -849,66 +779,12 @@ async function confirmUpdate() {
         <p v-else class="bbi-field-hint">名单为空,所有角色都启用自动 tag。</p>
       </Collapsible>
 
-      <!-- 排除世界书内容:与柏宝书同名单共享 -->
-      <Collapsible title="排除世界书内容" :open="false">
-        <p class="bbi-field-hint">
-          从生成 tag 参考的世界书里剔除对画面无用的条目,省 token 也避免干扰。名单与柏宝书共享；仅影响独立组装模式，当前预设模式由 ST 自己激活世界书。
-        </p>
-
-        <!-- 整本排除:复刻排除角色的搜索+勾选弹窗 -->
-        <div class="bbi-channel-bar">
-          <span class="bbi-field-label">整本排除 · 已选 {{ settings.excludes.excludedWorldNames.length }} 本</span>
-          <button class="bbi-btn bbi-btn-primary bbi-btn-sm" type="button" @click="openExcludeWorld">
-            <Icon name="edit" /> 编辑名单
-          </button>
-        </div>
-        <ul v-if="settings.excludes.excludedWorldNames.length" class="bbi-exclude-chips">
-          <li v-for="name in settings.excludes.excludedWorldNames" :key="name" class="bbi-exclude-chip">
-            <span class="bbi-exclude-chip-name">{{ name }}</span>
-            <button class="bbi-exclude-chip-x" type="button" title="移出名单" @click="toggleWorldExcluded(name)">
-              <Icon name="close" />
-            </button>
-          </li>
-        </ul>
-        <p v-else class="bbi-field-hint">未排除任何世界书；独立组装模式下，全部激活条目都会进 tag 生成参考。</p>
-
-        <hr class="bbi-rule" />
-
-        <!-- 按条目名过滤:复刻清洗标签的输入框 + chips -->
-        <div class="bbi-field-head">
-          <span class="bbi-field-label">按条目名过滤</span>
-        </div>
-        <p class="bbi-field-hint">
-          按条目备注名<strong>包含</strong>匹配(不分大小写),支持正则(如 <code>^规则</code>)。
-          预置的 <code>\[mvu[\s\S]*?\]</code> 用于过滤 MVU 机制条目,不需要可删。
-        </p>
-        <div class="bbi-striptag-bar">
-          <input
-            v-model="wiPatternDraft"
-            class="bbi-input"
-            type="text"
-            placeholder="条目名或正则,如 附加 或 ^规则"
-            @keydown.enter.prevent="addWiPattern"
-          />
-          <button class="bbi-btn bbi-btn-primary bbi-btn-sm" type="button" @click="addWiPattern">
-            <Icon name="plus" /> 添加
-          </button>
-        </div>
-        <ul v-if="settings.excludes.excludedWorldInfoPatterns.length" class="bbi-exclude-chips">
-          <li v-for="pat in settings.excludes.excludedWorldInfoPatterns" :key="pat" class="bbi-exclude-chip">
-            <span class="bbi-exclude-chip-name">{{ pat }}</span>
-            <button class="bbi-exclude-chip-x" type="button" title="移除" @click="removeWiPattern(pat)">
-              <Icon name="close" />
-            </button>
-          </li>
-        </ul>
-        <p v-else class="bbi-field-hint">暂无条目名规则。</p>
-      </Collapsible>
+      <DrawingWorldBooks />
 
       <!-- 自定义清洗标签:与柏宝书同名单共享 -->
       <Collapsible title="自定义清洗标签" :open="false">
         <p class="bbi-field-hint">
-          填入标签名(如 <code>snow</code>),正文与世界书扫描时会把 <code>&lt;snow&gt;…&lt;/snow&gt;</code> 整块删掉。名单与柏宝书共享。
+          填入标签名(如 <code>snow</code>),绘图参考正文清洗时会把 <code>&lt;snow&gt;…&lt;/snow&gt;</code> 整块删掉。名单与柏宝书共享。
         </p>
         <div class="bbi-striptag-bar">
           <input
@@ -986,44 +862,6 @@ async function confirmUpdate() {
           <span class="bbi-exclude-count">共 {{ charNames.length }} 个角色 · 已排除 {{ settings.excludes.excludedChars.length }}</span>
           <span class="bbi-modal-foot-spacer"></span>
           <button class="bbi-btn bbi-btn-primary" type="button" @click="closeExclude">完成</button>
-        </footer>
-      </div>
-    </ModalMask>
-
-    <!-- ===== 排除世界书弹窗:搜索 + 勾选列表(复刻排除角色) ===== -->
-    <ModalMask :open="excludeWorldOpen" @close="closeExcludeWorld">
-      <div class="bbi-modal" role="dialog" aria-modal="true" aria-label="编辑排除世界书名单">
-        <header class="bbi-modal-head">
-          <span class="bbi-modal-title">整本排除世界书</span>
-          <button class="bbi-icon-mini" type="button" title="关闭" @click="closeExcludeWorld"><Icon name="close" /></button>
-        </header>
-
-        <input
-          v-model="excludeWorldSearch"
-          class="bbi-input"
-          type="search"
-          placeholder="搜索世界书名…"
-          spellcheck="false"
-        />
-
-        <div class="bbi-exclude-list">
-          <label v-for="name in filteredWorldNames" :key="name" class="bbi-exclude-row">
-            <input
-              type="checkbox"
-              class="bbi-checkbox"
-              :checked="isWorldExcluded(name)"
-              @change="toggleWorldExcluded(name)"
-            />
-            <span class="bbi-exclude-row-name">{{ name }}</span>
-          </label>
-          <p v-if="!worldNames.length" class="bbi-field-hint">未读取到世界书。请先在 ST 里加载 / 挂载世界书。</p>
-          <p v-else-if="!filteredWorldNames.length" class="bbi-field-hint">没有匹配「{{ excludeWorldSearch }}」的世界书。</p>
-        </div>
-
-        <footer class="bbi-modal-foot">
-          <span class="bbi-exclude-count">共 {{ worldNames.length }} 本 · 已排除 {{ settings.excludes.excludedWorldNames.length }}</span>
-          <span class="bbi-modal-foot-spacer"></span>
-          <button class="bbi-btn bbi-btn-primary" type="button" @click="closeExcludeWorld">完成</button>
         </footer>
       </div>
     </ModalMask>
@@ -1156,8 +994,8 @@ async function confirmUpdate() {
               />
             </div>
           </div>
-          <p v-if="editingTagGenMode === 'current-preset'" class="bbi-field-hint">使用当前预设进行生成tag</p>
-          <p v-else-if="editingTagGenMode === 'named-preset'" class="bbi-field-hint">使用指定预设进行生成tag</p>
+          <p v-if="editingTagGenMode === 'current-preset'" class="bbi-field-hint">仅沿用当前预设参数，不发送预设条目。</p>
+          <p v-else-if="editingTagGenMode === 'named-preset'" class="bbi-field-hint">仅沿用指定预设参数，不发送预设条目。</p>
           <p v-else class="bbi-field-hint">由插件独立组装提示词</p>
         </div>
 

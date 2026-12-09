@@ -58,6 +58,9 @@ export interface CharTagEntry {
   source: CharTagSource;
   desc: string;
   history: CharTagChangeRecord[];
+  autoMaintain?: boolean;
+  appearanceConstraint?: string;
+  appearanceConstraintEnabled?: boolean;
 }
 
 export interface CharTagNewOp {
@@ -134,11 +137,11 @@ export function computeLockedCharTagNames(
   chatBaseEntries: CharTagEntry[],
   globalEntries: CharTagEntry[],
 ): Set<string> {
-  if (!globalEntries.length) return new Set();
   const chatNames = new Set(chatBaseEntries.map(entry => entry.name));
-  return new Set(
-    globalEntries.filter(entry => !chatNames.has(entry.name)).map(entry => entry.name),
-  );
+  return new Set([
+    ...globalEntries.filter(entry => !chatNames.has(entry.name)).map(entry => entry.name),
+    ...chatBaseEntries.filter(entry => entry.autoMaintain === false).map(entry => entry.name),
+  ]);
 }
 
 function mergedSeedEntries(): CharTagEntry[] {
@@ -203,6 +206,14 @@ function normalizeFields(raw: unknown): Record<CharTagField, string> {
   return fields;
 }
 
+export function appearancePreferences(value: Partial<CharTagEntry>): Pick<CharTagEntry, 'autoMaintain' | 'appearanceConstraint' | 'appearanceConstraintEnabled'> {
+  const constraint = typeof value.appearanceConstraint === 'string' ? value.appearanceConstraint.trim().slice(0, 1200) : '';
+  return {
+    ...(typeof value.autoMaintain === 'boolean' ? { autoMaintain: value.autoMaintain } : {}),
+    ...(constraint ? { appearanceConstraint: constraint, appearanceConstraintEnabled: value.appearanceConstraintEnabled !== false } : {}),
+  };
+}
+
 function normalizeEntry(raw: unknown): CharTagEntry | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Partial<CharTagEntry> & { tags?: unknown };
@@ -220,6 +231,7 @@ function normalizeEntry(raw: unknown): CharTagEntry | null {
     source: value.source === 'book' || value.source === 'ai' ? value.source : 'manual',
     desc: typeof value.desc === 'string' ? value.desc : '',
     history: normalizeHistory(value.history),
+    ...appearancePreferences(value),
   };
 }
 
@@ -368,7 +380,7 @@ export function applyCharTagOps(
     }
 
     const entry = out.find(candidate => candidate.name === op.name);
-    if (!entry) continue;
+    if (!entry || entry.autoMaintain === false) continue;
     if (op.field !== 'raw' && op.field !== 'nl' && entry.raw.trim() && charFieldsEmpty(entry.fields)) continue;
     const current = op.field === 'raw' ? entry.raw : op.field === 'nl' ? entry.nl : entry.fields[op.field];
     if (current === op.value) continue;
@@ -489,6 +501,7 @@ export function findCharTag(name: string): CharTagEntry | undefined {
 }
 
 export interface UpsertOptions {
+  changeReason?: string;
   recordChanges?: boolean;
 }
 
@@ -507,6 +520,7 @@ export function upsertCharTag(
     nl: entry.nl.trim(),
     source: entry.source,
     desc: entry.desc,
+    ...appearancePreferences(entry),
     history: entry.history.length
       ? entry.history.map(record => ({ ...record }))
       : (previous?.history.map(record => ({ ...record })) ?? []),
@@ -519,17 +533,17 @@ export function upsertCharTag(
           field,
           from: previous.fields[field],
           to: next.fields[field],
-          reason: '手动编辑',
+          reason: opts.changeReason ?? '手动编辑',
           floor: -1,
           at,
         });
       }
     }
     if (previous.raw !== next.raw && (previous.raw || next.raw)) {
-      pushHistory(next, { field: 'raw', from: previous.raw, to: next.raw, reason: '手动编辑', floor: -1, at });
+      pushHistory(next, { field: 'raw', from: previous.raw, to: next.raw, reason: opts.changeReason ?? '手动编辑', floor: -1, at });
     }
     if (previous.nl !== next.nl && (previous.nl || next.nl)) {
-      pushHistory(next, { field: 'nl', from: previous.nl, to: next.nl, reason: '手动编辑', floor: -1, at });
+      pushHistory(next, { field: 'nl', from: previous.nl, to: next.nl, reason: opts.changeReason ?? '手动编辑', floor: -1, at });
     }
   }
 

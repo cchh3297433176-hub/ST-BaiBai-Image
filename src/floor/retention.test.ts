@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isImageMissing, resetMissingImages } from '@/floor/missingImages';
 import type { STMessage } from '@/st/context';
 import { settings } from '@/state/settings';
-import { bindImageRetention, imageRetentionProgress, runImageRetention } from './retention';
+import { bindImageRetention, collectDeletedFloorImages, diagnoseImageRetention, imageRetentionProgress, runImageRetention } from './retention';
 import { firstRetainedFloor, planChatRetention } from './retentionPolicy';
 
 const mocks = vi.hoisted(() => ({
@@ -68,6 +68,14 @@ describe('柏宝绘旧图清理', () => {
     expect(plan.expire).toEqual(new Set([old]));
   });
 
+  it('保留仍被酒馆原生图片或 Swipe 媒体引用的文件', () => {
+    const plan = { keep: new Set<string>(), expire: new Set<string>() };
+    const message = { ...ai(old, oldSwipe), extra: { ...getExtra([old, oldSwipe]), image: '/' + old },
+      swipe_info: [{ extra: { media: [{ url: '/' + oldSwipe }] } }] };
+    planChatRetention([message, ai()], 1, false, plan);
+    expect(plan.keep).toEqual(new Set([old, oldSwipe]));
+  });
+
   it('预览既有会话，清理分支未保留且仍存在的图，也处理闲置群聊', async () => {
     const date = new Date().toISOString();
     const ctx = {
@@ -122,7 +130,7 @@ describe('柏宝绘旧图清理', () => {
     expect(ctx.chat[0].extra).toEqual(getExtra([old, shared, legacy]));
   });
 
-  it('开启 cleanUnmatched 时一并清理图库里没有楼层记录的图片', async () => {
+  it('旧版 cleanUnmatched 开启也只报告没有楼层记录的图片', async () => {
     const orphan = 'user/images/柏宝绘_甲/bbi_a_0_b-gorphan.png';
     mocks.getContext.mockReturnValue({
       characters: [], groups: [], chat: [ai(old), ai(recent)], getCurrentChatId: () => 'main',
@@ -134,9 +142,9 @@ describe('柏宝绘旧图清理', () => {
       { ...policy, cleanUnmatched: true },
       confirm,
       [old, recent, orphan],
-    )).resolves.toEqual({ deleted: 2, failed: 0 });
-    expect(confirm).toHaveBeenCalledWith(2, expect.objectContaining({ unmatched: new Set([orphan]) }));
-    expect(mocks.deleteImageFileOnly.mock.calls.map(([path]) => path).sort()).toEqual([old, orphan].sort());
+    )).resolves.toEqual({ deleted: 1, failed: 0 });
+    expect(confirm).toHaveBeenCalledWith(1, expect.objectContaining({ unmatched: new Set([orphan]) }));
+    expect(mocks.deleteImageFileOnly.mock.calls.map(([path]) => path)).toEqual([old]);
   });
 
   it('打开已闲置的聊天仍只保留最后一个有图楼，图库中未匹配的图供手动查看', async () => {
@@ -212,7 +220,37 @@ describe('柏宝绘旧图清理', () => {
     }
   });
 
-  it('自动清理会在输入框聚焦和酒馆切到后台时运行，后续消息不推迟已安排的时间', async () => {
+  it('只读诊断区分同一角色不同存档、Roll 历史、Swipe 与未知文件', async () => {
+    const orphan = 'user/images/柏宝绘_甲/bbi_a_0_b-gorphan.png';
+    const oldest = ai(old);
+    const active = {
+      ...ai(),
+      extra: { bbiImage: { 0: { b: [
+        { path: recent, createdAt: 20, slotSeq: 0 },
+        { path: oldSwipe, createdAt: 10, slotSeq: 0 },
+      ] }, 1: { b: [{ path: shared, createdAt: 30, slotSeq: 0 }] } } },
+    };
+    const cursor = {
+      characters: [{ avatar: 'a.png' }], groups: [], chat: [oldest, active], characterId: 0,
+      getCurrentChatId: () => 'main', getRequestHeaders: () => ({}),
+    };
+    mocks.getContext.mockReturnValue(cursor);
+    mocks.probeUserImage.mockResolvedValue({ exists: true, size: 400 });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/characters/chats') return Response.json([{ file_id: 'main' }, { file_id: 'branch' }]);
+      if (url === '/api/chats/get') return Response.json([ai(shared)]);
+      throw new Error('read-only diagnostic unexpectedly used ' + url);
+    }));
+    const review = await diagnoseImageRetention(policy, [old, recent, oldSwipe, shared, orphan]);
+    expect(review).toMatchObject({ total: 5, chats: 2, retained: 2, expired: 1, rollResidual: 1,
+      overLimit: 0, unmatched: 1, cleanable: 1, estimatedBytes: 400 });
+    expect(review.items.find(i => i.path === shared)?.associations.map(a => [a.chatId, a.swipe]).sort())
+      .toEqual([['branch', 0], ['main', 1]]);
+    expect(mocks.deleteImageFileOnly).not.toHaveBeenCalled();
+    expect(mocks.probeUserImage).toHaveBeenCalledTimes(1);
+  });
+
+  it('自动清理不会触碰现有旧版图库，即使开关已开、时间已到', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.now() + 2 * 86_400_000);
     const eventSource = new EventEmitter();
@@ -234,8 +272,68 @@ describe('柏宝绘旧图清理', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     eventSource.emit('sent');
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(mocks.deleteImageFileOnly).toHaveBeenCalledExactlyOnceWith(old, expect.any(AbortSignal));
+    expect(mocks.deleteImageFileOnly).not.toHaveBeenCalled();
+    expect(mocks.listUserImages).not.toHaveBeenCalled();
     settings.storage.retention = { ...policy, enabled: false };
     await vi.advanceTimersByTimeAsync(0);
+  });
+});
+
+
+describe('native floor deletion receipts', () => {
+  const marker = { chat_metadata: { integrity: 'fixture-integrity' } };
+  const receipt = { avatar: 'card.png', id: 'active', integrity: 'fixture-integrity',
+    path: old, generationId: 'gold', state: 'attached' } as const;
+  function deletionFixture(initialOwner: unknown[], branch?: unknown[]) {
+    const live = [ai(recent), ai()]; // Reused indexes cannot re-attach the old path.
+    let owner = initialOwner;
+    const ctx = {
+      characters: [{ avatar: 'card.png' }], groups: [], characterId: 0, chat: live, chatMetadata: marker.chat_metadata,
+      getCurrentChatId: () => 'active', getRequestHeaders: () => ({}), saveChat: vi.fn(),
+    } as any;
+    mocks.deleteImageFileOnly.mockResolvedValue(true);
+    const requests = vi.fn(async (url: string, opts: RequestInit) => {
+      const cmd = JSON.parse(String(opts.body));
+      if (url === '/api/characters/chats') return Response.json([{ file_id: 'active' }, ...(branch ? [{ file_id: 'branch' }] : [])]);
+      if (url === '/api/chats/get') return Response.json(cmd.file_name === 'active' ? owner : branch);
+      throw new Error(url);
+    });
+    vi.stubGlobal('fetch', requests);
+    return { ctx, requests, setOwner: (value: unknown[]) => { owner = value; } };
+  }
+
+  it('keeps multiple removed floors through debounced save, then reclaims exact persisted absences', async () => {
+    const { ctx, setOwner } = deletionFixture([marker, ai(old, shared)]);
+    const second = { ...receipt, path: shared, generationId: 'gshared' };
+    await collectDeletedFloorImages(ctx, policy, () => {}, [receipt, second]);
+    expect(mocks.deleteImageFileOnly).not.toHaveBeenCalled();
+    setOwner([marker, ai(recent), ai()]);
+    await collectDeletedFloorImages(ctx, policy, () => {}, [receipt, second]);
+    expect(mocks.deleteImageFileOnly.mock.calls.map(([file]) => file)).toEqual([old, shared]);
+    expect(ctx.saveChat).not.toHaveBeenCalled();
+  });
+
+  it('keeps a file referenced by a branch alternate swipe or broad native media', async () => {
+    const alt = { ...ai(), swipe_info: [{ extra: getExtra([old]) },
+      { extra: { media: [{ url: '/' + shared }] } }] };
+    const { ctx } = deletionFixture([marker], [marker, alt]);
+    await collectDeletedFloorImages(ctx, policy, () => {}, [receipt, { ...receipt, path: shared, generationId: 'gshared' }]);
+    expect(mocks.deleteImageFileOnly).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for missing/headerless reads or when the journal belongs to another chat', async () => {
+    const { ctx, requests } = deletionFixture([]);
+    await collectDeletedFloorImages(ctx, policy, () => {}, [{ ...receipt, id: 'other' }]);
+    expect(requests).not.toHaveBeenCalled();
+    await expect(collectDeletedFloorImages(ctx, policy, () => {}, [receipt])).rejects.toThrow('暂时保留');
+    expect(mocks.deleteImageFileOnly).not.toHaveBeenCalled();
+  });
+
+  it('never reclaims untracked or nonmatching-integrity paths', async () => {
+    const { ctx, requests } = deletionFixture([marker]);
+    await collectDeletedFloorImages(ctx, policy, () => {}, []);
+    await collectDeletedFloorImages(ctx, policy, () => {}, [{ ...receipt, integrity: 'wrong' }]);
+    expect(requests).not.toHaveBeenCalled();
+    expect(mocks.deleteImageFileOnly).not.toHaveBeenCalled();
   });
 });
