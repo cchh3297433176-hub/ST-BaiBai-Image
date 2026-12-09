@@ -21,4 +21,7 @@
 
 ## 上游与开发者资料
 
+开发时先看[维护索引：按问题找源码和测试](./docs/MAINTAINER-INDEX.md)。
+
+
 原作者 **柏柏**。详见[本版更新与维护说明](./docs/maintenance-followup-retention.3.md)、[绘图上下文与兼容范围](./docs/maintenance-retention-context.md)和[公开 API](./PUBLIC_API.md)。
