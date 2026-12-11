@@ -109,18 +109,27 @@ async function scanInParallel<T, R>(
   return results as R[];
 }
 
-async function savedChats(ctx: STContext, active: SavedChat | undefined, valid: () => void): Promise<SavedChat[]> {
-  const avatars = [...new Set(ctx.characters?.map(character => character.avatar).filter(Boolean))];
-  const lists = await scanInParallel(avatars, CHAT_CONCURRENCY, valid, async avatar => {
-    // simple 只列文件名，避免让宿主为了列目录读入每一个大聊天。
-    const result = await readJson(ctx, '/api/characters/chats', { avatar_url: avatar, simple: true });
-    if (result && typeof result === 'object' && 'error' in result && result.error === true) return [];
-    if (!Array.isArray(result)) throw new Error('酒馆未返回可识别的聊天列表');
-    return result.map(chat => {
-      if (typeof chat?.file_id !== 'string') throw new Error('酒馆返回了无法识别的聊天文件名');
-      return { id: chat.file_id, avatar };
-    });
+async function savedAvatarChats(ctx: STContext, avatar: string, strict = false): Promise<SavedChat[]> {
+  // simple only enumerates filenames. The actual reference proof comes from strict chat reads.
+  const result = await readJson(ctx, '/api/characters/chats', { avatar_url: avatar, simple: true });
+  if (result && typeof result === 'object' && 'error' in result && result.error === true) {
+    // ST 1.19.1 uses this for both no directory and a failed listing. Do not
+    // accept it as proof of absence in the floor-deletion physical file path.
+    if (strict) throw new Error('聊天目录状态无法核实，图片暂时保留');
+    return [];
+  }
+  if (!Array.isArray(result)) throw new Error('酒馆未返回可识别的聊天列表');
+  return result.map(chat => {
+    if (typeof chat?.file_id !== 'string') throw new Error('酒馆返回了无法识别的聊天文件名');
+    return { id: chat.file_id, avatar };
   });
+}
+
+async function savedChats(
+  ctx: STContext, active: SavedChat | undefined, valid: () => void, strict = false,
+): Promise<SavedChat[]> {
+  const avatars = [...new Set(ctx.characters?.map(character => character.avatar).filter(Boolean))];
+  const lists = await scanInParallel(avatars, CHAT_CONCURRENCY, valid, avatar => savedAvatarChats(ctx, avatar, strict));
   const chats = new Map<string, SavedChat>();
   for (const list of lists) {
     for (const chat of list) chats.set(chatKey(chat), chat);
@@ -188,7 +197,7 @@ async function scanImageReferences(
   const now = Date.now();
   planChatRetention(ctx.chat, policy.keepFloors, isIdle(ctx.chat, now, policy.idleDays), plan);
   inspect?.(active, ctx.chat);
-  const chats = await savedChats(ctx, active, valid);
+  const chats = await savedChats(ctx, active, valid, strictChatHeaders);
   let checked = 0;
   setProgress(phase, checked, chats.length);
   await scanInParallel(chats, CHAT_CONCURRENCY, valid, async chat => {
@@ -522,6 +531,33 @@ function imageReferencePaths(messages: readonly STMessage[]): Set<string> {
   return new Set(messages.flatMap(m => [...metadataImageEntries(m).map(entry => entry.path), ...nativeImageReferences(m)]));
 }
 
+/**
+ * A positive reference can only preserve a file. Negative reads here never
+ * participate in physical deletion; the fallback reads all lists and chats
+ * again, since another client can write without incrementing our revision.
+ */
+async function protectNearbyReferences(
+  ctx: STContext, active: SavedChat, candidates: Set<string>, valid: () => void,
+): Promise<void> {
+  valid();
+  const siblings = active.avatar ? await savedAvatarChats(ctx, active.avatar, true) :
+    (ctx.groups?.find(group => String(group.id) === active.groupId)?.chats ?? [])
+      .filter(id => typeof id === 'string').map(id => ({ id, groupId: active.groupId }));
+  valid();
+  const here = chatKey(active);
+  const visited = new Set<string>();
+  for (const sibling of siblings) {
+    if (visited.size >= CHAT_CONCURRENCY || !candidates.size) break;
+    const key = chatKey(sibling);
+    if (key === here || visited.has(key)) continue;
+    valid();
+    const messages = await readOwnerWithHeader(ctx, sibling);
+    valid();
+    visited.add(key);
+    for (const path of imageReferencePaths(messages)) candidates.delete(path);
+  }
+}
+
 export async function collectDeletedFloorImages(
   ctx: STContext, policy: ImageRetentionPolicy, valid: () => void,
   receipts = readDeletionReceipts(),
@@ -539,6 +575,9 @@ export async function collectDeletedFloorImages(
   if (!options.length) return;
   const before = imageReferencePaths(await readOwnerWithHeader(ctx, active, integrity));
   const candidates = new Set(options.map(row => row.path).filter(path => !before.has(path)));
+  if (!candidates.size) return;
+  if (!ctx.characters || !Array.isArray(ctx.groups)) throw new Error('酒馆的角色和群聊列表尚未就绪');
+  await protectNearbyReferences(ctx, active, candidates, valid);
   if (!candidates.size) return;
   const checked = await scanImageReferences(ctx, policy, valid, 'verifying', candidates, undefined, true);
   // Active chat is normally only scanned in memory; double-check its server state too.

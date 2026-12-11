@@ -2,7 +2,7 @@
 
 这是面向 SillyTavern 的柏宝绘分支。本仓库主要维护**旧图保留、绘图上下文和角色外貌编辑**。原版的剧情配图、出图渠道与配置说明请看[上游仓库](https://github.com/baibai-git/ST-BaiBai-Image#readme)。
 
-## 当前可安装版：`0.3.9-retention.3`
+## 当前版本：`0.3.9-retention.4`
 
 | 二改功能 | 怎么用 |
 | --- | --- |
@@ -24,4 +24,4 @@
 开发时先看[维护索引：按问题找源码和测试](./docs/MAINTAINER-INDEX.md)。
 
 
-原作者 **柏柏**。详见[本版更新与维护说明](./docs/maintenance-followup-retention.3.md)、[绘图上下文与兼容范围](./docs/maintenance-retention-context.md)和[公开 API](./PUBLIC_API.md)。
+原作者 **柏柏**。详见[本版更新与维护说明](./docs/maintenance-followup-retention.4.md)、[绘图上下文与兼容范围](./docs/maintenance-retention-context.md)和[公开 API](./PUBLIC_API.md)。
