@@ -243,7 +243,7 @@ describe('柏宝绘旧图清理', () => {
     }));
     const review = await diagnoseImageRetention(policy, [old, recent, oldSwipe, shared, orphan]);
     expect(review).toMatchObject({ total: 5, chats: 2, retained: 2, expired: 1, rollResidual: 1,
-      overLimit: 0, unmatched: 1, cleanable: 1, estimatedBytes: 400 });
+      unmatched: 1, cleanable: 1, estimatedBytes: 400 });
     expect(review.items.find(i => i.path === shared)?.associations.map(a => [a.chatId, a.swipe]).sort())
       .toEqual([['branch', 0], ['main', 1]]);
     expect(mocks.deleteImageFileOnly).not.toHaveBeenCalled();

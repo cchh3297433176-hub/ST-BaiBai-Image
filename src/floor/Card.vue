@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { noteFloorImageSaved } from '@/floor/retention';
-import { MAX_FLOOR_IMAGE_SLOTS } from '@/floor/retentionPolicy';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
@@ -209,8 +208,7 @@ const configured = computed(() => backendStatus().configured);
  */
 const blockReason = computed(() => tagBlockReason({ kind: props.kind, layout: props.layout }));
 /** 现在能不能出图:后端配齐且 tag 类型对得上。 */
-const slotLimit = computed(() => props.seq >= MAX_FLOOR_IMAGE_SLOTS);
-const canGenerate = computed(() => configured.value && !blockReason.value && !slotLimit.value);
+const canGenerate = computed(() => configured.value && !blockReason.value);
 
 /**
  * 实际出图方向:当前渠道锁了横竖就按锁(settings.ts 的 activeOrientationLock),否则按 tag 里记的。
@@ -614,8 +612,7 @@ onMounted(() => {
 
       <!-- 无图且空闲:生成入口 / 配置引导 -->
       <div v-if="!imageSrc && !busy" class="bbi-figure__pending">
-        <p v-if="slotLimit" class="bbi-figure__hint">此回复最多生成 5 张插图</p>
-        <template v-else-if="configured && blockReason">
+        <template v-if="configured && blockReason">
           <p class="bbi-figure__hint">{{ blockReason }}</p>
           <button class="bbi-figure__generate" type="button" @click="regenerateFloor">
             <Icon name="refresh" :size="15" />
@@ -658,7 +655,7 @@ onMounted(() => {
             class="bbi-fab"
             type="button"
             :disabled="!canGenerate"
-            :title="canGenerate ? '重绘' : slotLimit ? '此回复最多生成 5 张插图' : blockReason || '请先在柏宝绘「渠道」页完成配置'"
+            :title="canGenerate ? '重绘' : blockReason || '请先在柏宝绘「渠道」页完成配置'"
             @click="menuOpen = false; generate()"
           >
             <Icon name="refresh" :size="15" />

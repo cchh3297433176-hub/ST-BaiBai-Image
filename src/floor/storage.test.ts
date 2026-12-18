@@ -745,7 +745,31 @@ describe('V2 live-bound floor image lifecycle', () => {
     expect(historyEntries(readStore(message), 1, promptHash(tag), 0)).toEqual([alt]);
     expect(replacement.replacedPaths).toEqual([first.path.replace(/^\//, '')]);
     expect(fetchMock.mock.calls.some(([url]) => url.includes('/delete'))).toBe(false);
-    await expect(saveImageResult(0, 0, 5, tag, 4, fakeImage, undefined, t)).rejects.toThrow('最多生成 5');
+  });
+
+  it('preserves all 20 positions across reload and replaces only the sixth on redraw', async () => {
+    const { message, ctx } = fixture();
+    const t = captureFloorImageTarget(ctx, 0, 0)!;
+    const entries = [];
+    for (let seq = 0; seq < 20; seq++) {
+      entries.push(await saveImageResult(0, 0, seq, tag, seq + 1, fakeImage, undefined, t));
+    }
+    const sixth = await saveImageResult(0, 0, 5, tag, 21, fakeImage, undefined, t);
+    expect(sixth.replacedPaths).toEqual([entries[5].path.replace(/^\//, '')]);
+    entries[5] = sixth;
+    const restored = readStore(JSON.parse(JSON.stringify(message)));
+    entries.forEach((entry, seq) => {
+      expect(historyEntries(restored, 0, promptHash(tag), seq)).toEqual([entry]);
+    });
+  });
+
+  it('rejects invalid position numbers before uploading', async () => {
+    const { ctx, fetchMock } = fixture();
+    const t = captureFloorImageTarget(ctx, 0, 0)!;
+    for (const seq of [-1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(saveImageResult(0, 0, seq, tag, 1, fakeImage, undefined, t)).rejects.toThrow('无效的插图位置序号');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('keeps the old pointer and files when ST silently fails to save replacement', async () => {

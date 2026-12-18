@@ -49,7 +49,7 @@ function disable() {
       <input v-model.number="idleDays" class="bbi-input bbi-num" type="number" inputmode="numeric" min="1" step="1" :disabled="!!imageRetentionProgress" />
     </label>
     <p class="bbi-field-hint">
-      楼数按聊天分别计算，每楼最多保留 5 张有效插图。闲置从最后一条消息算起，满天数只保留最后一个有图的 AI 楼。归属不明的图片不会自动删除。
+      楼数按聊天分别计算。闲置从最后一条消息算起，满天数只保留最后一个有图的 AI 楼。归属不明的图片不会自动删除。
     </p>
     <p class="bbi-field-hint">
       <template v-if="settings.storage.retention.enabled">已开启 · 最近 {{ settings.storage.retention.keepFloors }} 个 AI 楼 · 闲置 {{ settings.storage.retention.idleDays }} 天</template>

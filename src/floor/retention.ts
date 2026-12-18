@@ -1,6 +1,6 @@
 import { floorOwnerKey, forgetDeletionReceipts, onDeletionReceiptChange, readDeletionReceipts, type DeletionReceipt } from './deletionJournal';
 import { isImageMissing, isLegacyFloorImage, markImagesMissing, normalizeImagePath } from '@/floor/missingImages';
-import { MAX_FLOOR_IMAGE_SLOTS, metadataImageEntries, nativeImageReferences, planChatRetention, type ImageReferencePlan, type ImageRetentionPolicy } from '@/floor/retentionPolicy';
+import { metadataImageEntries, nativeImageReferences, planChatRetention, type ImageReferencePlan, type ImageRetentionPolicy } from '@/floor/retentionPolicy';
 import { deleteImageFileOnly, retireActiveImageRefs } from '@/floor/storage';
 import { deleteUploadedFile } from '@/floor/upload';
 import { mapLimit } from '@/pool';
@@ -280,7 +280,7 @@ async function managedImagePaths(valid: () => void): Promise<string[]> {
     .map(file => `user/images/${folder}/${file}`));
 }
 
-export type RetentionDiagnosticStatus = 'retained' | 'expired' | 'rollResidual' | 'overLimit' | 'unmatched';
+export type RetentionDiagnosticStatus = 'retained' | 'expired' | 'rollResidual' | 'unmatched';
 export interface RetentionDiagnosticAssociation {
   chatId: string;
   chatKey: string;
@@ -299,7 +299,6 @@ export interface RetentionDiagnostic {
   retained: number;
   expired: number;
   rollResidual: number;
-  overLimit: number;
   unmatched: number;
   cleanable: number;
   estimatedBytes: number | null;
@@ -309,13 +308,12 @@ export interface RetentionDiagnostic {
 type Evidence = {
   associations: Map<string, RetentionDiagnosticAssociation[]>;
   roll: Set<string>;
-  over: Set<string>;
   protectedSlots: Set<string>;
   detachedRolls: Set<string>;
   ownership: Map<string, boolean>;
 };
 function makeEvidence(): Evidence {
-  return { associations: new Map(), roll: new Set(), over: new Set(),
+  return { associations: new Map(), roll: new Set(),
     protectedSlots: new Set(), detachedRolls: new Set(), ownership: new Map() };
 }
 
@@ -342,7 +340,6 @@ function addEvidence(e: Evidence, chat: SavedChat | undefined, messages: readonl
         }
       }
       if (entry.slot === undefined) { e.protectedSlots.add(entry.path); continue; }
-      if (entry.slot >= MAX_FLOOR_IMAGE_SLOTS) e.over.add(entry.path);
       const key = JSON.stringify([entry.swipe, entry.slot]);
       const group = bySlot.get(key) ?? [];
       group.push(entry);
@@ -387,8 +384,7 @@ export function diagnoseImageRetention(
       const status = plan.expire.has(path) && !plan.keep.has(path) ? 'expired'
         : evidence.detachedRolls.has(path) && !evidence.associations.has(path)
           || evidence.roll.has(path) && !evidence.protectedSlots.has(path) ? 'rollResidual'
-          : evidence.over.has(path) && associations.length && associations.every(a => a.slot != null && a.slot >= MAX_FLOOR_IMAGE_SLOTS) ? 'overLimit'
-            : evidence.associations.has(path) ? 'retained' : 'unmatched';
+          : evidence.associations.has(path) ? 'retained' : 'unmatched';
       return { path, status, associations };
     });
     const attached = new Set(items.flatMap(i => i.associations.map(a => a.chatKey)));
@@ -398,7 +394,7 @@ export function diagnoseImageRetention(
     const known = sizes.every(size => size?.exists === true && size.size !== null);
     const result: RetentionDiagnostic = {
       total: items.length, chats: attached.size, retained: 0, expired: 0,
-      rollResidual: 0, overLimit: 0, unmatched: 0, cleanable: candidates.length,
+      rollResidual: 0, unmatched: 0, cleanable: candidates.length,
       estimatedBytes: known ? sizes.reduce((n, size) => n + (size?.exists ? size.size ?? 0 : 0), 0) : null, items,
     };
     for (const item of items) result[item.status]++;

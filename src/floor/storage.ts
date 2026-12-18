@@ -3,7 +3,7 @@ import type { ComfyImageResult } from '@/backends/comfyui';
 import { utf8ToBase64 } from '@/base64';
 import { normalizeImagePath } from '@/floor/missingImages';
 import { deleteUploadedFile, uploadBase64File } from '@/floor/upload';
-import { MAX_FLOOR_IMAGE_SLOTS, metadataImageEntries, ownedImagePath } from '@/floor/retentionPolicy';
+import { metadataImageEntries, ownedImagePath } from '@/floor/retentionPolicy';
 import type { GenerationMeta } from '@/generationMeta';
 import { getContext, type STContext, type STMessage } from '@/st/context';
 import { deleteUserImage, uploadUserImage } from '@/st/images';
@@ -663,7 +663,7 @@ export async function saveImageResult(
   if (!ctx?.saveChat) throw new Error('SillyTavern 上下文不可用');
   const chatId = ctx.getCurrentChatId();
   if (!chatId) throw new Error('当前聊天不可用');
-  if (!Number.isSafeInteger(seq) || seq < 0 || seq >= MAX_FLOOR_IMAGE_SLOTS) throw new Error('每个回复最多生成 5 张插图');
+  if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('无效的插图位置序号');
   if (target && (!targetIsCurrent(target) || target.messageId !== messageId || target.swipeId !== swipeId)) {
     throw new Error('聊天、楼层或回复已变化，已停止保存');
   }

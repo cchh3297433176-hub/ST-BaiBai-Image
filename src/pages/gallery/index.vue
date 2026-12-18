@@ -485,7 +485,7 @@ const diagnostic = shallowRef<RetentionDiagnostic>();
 const diagnosticError = ref('');
 const diagnosticRules = computed(() => {
   const { keepFloors, idleDays } = settings.storage.retention;
-  return `最近 ${keepFloors} 个 AI 楼 · 每楼至多 5 张 · 闲置 ${idleDays} 天。`;
+  return `最近 ${keepFloors} 个 AI 楼 · 闲置 ${idleDays} 天。`;
 });
 const diagnosticRoles = computed(() => new Map(groups.value.flatMap(group =>
   group.images.map(image => [normalizeImagePath(image.key), group.name] as const))));

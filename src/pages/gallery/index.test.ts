@@ -186,7 +186,7 @@ describe('gallery old image cleanup', () => {
   const path = keyOf(alpha, 'image-0.png');
   const loose = keyOf(beta, 'image-0.png');
   const existingReport = {
-    total: 58, chats: 1, retained: 56, expired: 1, rollResidual: 0, overLimit: 0, unmatched: 1, cleanable: 1,
+    total: 58, chats: 1, retained: 56, expired: 1, rollResidual: 0, unmatched: 1, cleanable: 1,
     estimatedBytes: null,
     items: [
       { path, status: 'expired' as const, associations: [{ chatId: '合成聊天', chatKey: 'test-only', floor: 3, swipe: 1 }] },

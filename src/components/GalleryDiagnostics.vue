@@ -21,7 +21,7 @@ type Role = { name: string; chats: Map<string, Chat>; count: number };
 
 const STATUS: Record<Item['status'], string> = {
   retained: '正常保留', expired: '超出保留楼层', rollResidual: 'Roll 替换残留',
-  overLimit: '超过每楼上限', unmatched: '未确认楼层',
+  unmatched: '未确认楼层',
 };
 const statusFilter = ref<string>('');
 const query = ref('');
@@ -57,7 +57,7 @@ const stats = computed(() => {
   const d = props.diagnostic;
   return !d ? [] : [
     ['图片', d.total], ['独立聊天', d.chats], ['正常保留', d.retained], ['超出保留楼层', d.expired],
-    ['Roll 替换残留', d.rollResidual], ['超过每楼上限', d.overLimit], ['未确认楼层', d.unmatched],
+    ['Roll 替换残留', d.rollResidual], ['未确认楼层', d.unmatched],
     ['预计可清理', d.cleanable],
   ];
 });

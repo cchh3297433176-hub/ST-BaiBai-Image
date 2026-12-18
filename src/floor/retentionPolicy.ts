@@ -49,8 +49,6 @@ export function ownedImagePath(value: unknown): string | undefined {
   }
 }
 
-export const MAX_FLOOR_IMAGE_SLOTS = 5;
-
 export interface MetadataImageEntry {
   path: string;
   swipe: number;
