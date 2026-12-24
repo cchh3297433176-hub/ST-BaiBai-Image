@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { protectCharacter } from '@/state/appearanceLocks';
+import { charTagLib } from '@/state/charTags';
 import { noteFloorImageSaved } from '@/floor/retention';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
@@ -327,7 +329,7 @@ async function generate(): Promise<void> {
     prompt: props.prompt,
     nl: props.nl,
     negative: props.negative,
-    characters: props.characters.map(character => ({ ...character })),
+    characters: props.characters.map(character => protectCharacter({ ...character }, charTagLib.entries)),
     size: effectiveSize.value,
     // 深拷贝:分镜在途期间本组件可能已被重水合销毁
     comic: props.kind === 'comic' && props.layout ? (JSON.parse(JSON.stringify(props.layout)) as ComicLayout) : undefined,

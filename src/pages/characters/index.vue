@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { lockOptions, validLocks, protectLooks, type TagLock } from '@/state/appearanceLocks';
 import BbiSelect from '@/components/BbiSelect.vue';
 import BbiTextarea from '@/components/BbiTextarea.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
@@ -74,13 +75,20 @@ const draft = ref<Draft | null>(null);
 const draftSource = ref<CharTagEntry['source']>('manual');
 const draftDesc = ref('');
 const draftAutoMaintain = ref(true);
+const draftLocks = ref<TagLock[]>([]);
+const options = computed(() => draft.value ? lockOptions(draft.value) : []);
+const pinned = (l: TagLock) => draftLocks.value.some(p => p.field === l.field && p.tag === l.tag);
+function togglePin(l: TagLock) {
+  if (pinned(l)) draftLocks.value = draftLocks.value.filter(p => p.field !== l.field || p.tag !== l.tag);
+  else draftLocks.value.push(l);
+}
 const draftAppearanceConstraint = ref('');
 const draftAppearanceConstraintEnabled = ref(false);
 const editorId = ref(0);
 let acceptedAppearance: { scope: Scope; liveName: string; revision: string | undefined } | undefined;
 function appearanceRevision(scope: Scope, name: string): string | undefined {
   const entry = scope === 'global' ? globalCharTagLib.entries.find(entry => entry.name === name) : findCharTag(name);
-  return entry ? JSON.stringify([entry.fields, entry.raw, entry.nl, entry.autoMaintain,
+  return entry ? JSON.stringify([entry.fields, entry.raw, entry.nl, entry.autoMaintain, entry.tagLocks,
     entry.appearanceConstraint, entry.appearanceConstraintEnabled]) : undefined;
 }
 let openedLocation = '';
@@ -93,6 +101,7 @@ function resetAppearance(entry?: CharTagEntry) {
   ++editorId.value;
   acceptedAppearance = undefined;
   openedLocation = locationToken();
+  draftLocks.value = [...(entry?.tagLocks ?? [])];
   draftAutoMaintain.value = entry?.autoMaintain ?? true;
   draftAppearanceConstraint.value = entry?.appearanceConstraint ?? '';
   draftAppearanceConstraintEnabled.value = entry?.appearanceConstraintEnabled === true;
@@ -339,11 +348,14 @@ function confirmEntry() {
     toastr.warning('至少填一个外貌字段(或整串 tag)', '柏宝绘');
     return;
   }
+  const tagLocks = validLocks(d, draftLocks.value);
+  const safe = protectLooks(d, tagLocks);
   const entryData: CharTagEntry = {
     name,
-    fields: d.fields,
-    raw: d.raw,
-    nl: d.nl,
+    tagLocks,
+    fields: safe.fields,
+    raw: safe.raw,
+    nl: safe.nl,
     source: draftSource.value,
     desc: draftDesc.value,
     history: [],
@@ -377,8 +389,9 @@ async function generateAppearance(before: AppearanceDraft, instruction: string, 
     liveName: editingName.value ?? undefined,
   });
   if (openedLocation !== locationToken()) throw new Error('聊天已切换，请重新打开角色外貌。');
-  appearancePreviews.set(result.after, result);
-  return result.after;
+  const after = protectLooks(result.after, validLocks(before, draftLocks.value));
+  appearancePreviews.set(after, result);
+  return after;
 }
 
 function acceptAppearance(result: AppearanceDraft, remembered?: string) {
@@ -389,9 +402,10 @@ function acceptAppearance(result: AppearanceDraft, remembered?: string) {
   }
   const liveName = editingName.value ?? draft.value.name.trim();
   acceptedAppearance = { scope: preview.scope, liveName, revision: appearanceRevision(preview.scope, liveName) };
-  draft.value.fields = { ...result.fields };
-  draft.value.raw = result.raw;
-  draft.value.nl = result.nl;
+  const safe = protectLooks(result, validLocks(draft.value, draftLocks.value));
+  draft.value.fields = { ...safe.fields };
+  draft.value.raw = safe.raw;
+  draft.value.nl = safe.nl;
   draftSource.value = 'manual';
   draftDesc.value = '';
   if (remembered !== undefined) {
@@ -468,8 +482,10 @@ async function regenerateFromBook() {
     }
     const fields = { ...emptyCharFields(), ...result.fields };
     acceptedAppearance = undefined;
-    d.fields = fields;
-    d.raw = '';
+    const safe = protectLooks({fields, raw: '', nl:d.nl}, validLocks(d, draftLocks.value));
+    d.fields = safe.fields;
+    d.raw = safe.raw;
+    d.nl = safe.nl;
     draftSource.value = 'book';
     draftDesc.value = role.desc;
     toastr.success('已按柏宝书最新外貌生成,点「完成」保存', '柏宝绘');
@@ -789,6 +805,16 @@ function sourceLabel(entry: CharTagEntry): string {
           />
         </label>
 
+        <details v-if="options.length" class="bbi-char-maintenance bbi-tag-pins">
+          <summary class="bbi-field-label">外貌锁 · 已锁 {{ options.filter(pinned).length }} 项</summary>
+          <p class="bbi-field-hint">点选要保留的特征。手动改掉原词会解除对应锁，点「完成」保存。</p>
+          <div class="bbi-pin-list">
+            <button v-for="l in options" :key="l.field + ':' + l.tag" type="button"
+              :aria-pressed="pinned(l)" :aria-label="l.tag" @click="togglePin(l)">
+              <span aria-hidden="true">{{ pinned(l) ? '✓' : '＋' }}</span> {{ l.tag }}
+            </button>
+          </div>
+        </details>
         <label class="bbi-modal-field">
           <span class="bbi-modal-label">自然语言外貌(可选)</span>
           <BbiTextarea
@@ -1183,6 +1209,15 @@ function sourceLabel(entry: CharTagEntry): string {
 }
 
 /* —— 字段表单:两列网格,固定着装独占一行 —— */
+.bbi-tag-pins summary { cursor: pointer; padding: 10px 0; }
+.bbi-pin-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.bbi-pin-list button {
+  min-height: 44px; max-width: 100%; padding: 6px 10px; cursor: pointer;
+  font: inherit; color: inherit; background: transparent; overflow-wrap: anywhere;
+  border: 1px solid var(--bbi-ink-soft); border-radius: 5px; touch-action: manipulation;
+}
+.bbi-pin-list button[aria-pressed=true] { color: var(--bbi-paper, white); background: var(--bbi-ink, #373532); }
+.bbi-pin-list button:active { opacity: .65; }
 .bbi-char-form {
   display: grid;
   grid-template-columns: 1fr 1fr;

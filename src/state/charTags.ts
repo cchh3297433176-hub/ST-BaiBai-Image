@@ -1,3 +1,4 @@
+import { protectLooks, validLocks, type TagLock } from './appearanceLocks';
 import { getContext, type STMessage } from '@/st/context';
 import { reactive } from 'vue';
 
@@ -58,6 +59,7 @@ export interface CharTagEntry {
   source: CharTagSource;
   desc: string;
   history: CharTagChangeRecord[];
+  tagLocks?: TagLock[];
   autoMaintain?: boolean;
   appearanceConstraint?: string;
   appearanceConstraintEnabled?: boolean;
@@ -206,9 +208,11 @@ function normalizeFields(raw: unknown): Record<CharTagField, string> {
   return fields;
 }
 
-export function appearancePreferences(value: Partial<CharTagEntry>): Pick<CharTagEntry, 'autoMaintain' | 'appearanceConstraint' | 'appearanceConstraintEnabled'> {
+export function appearancePreferences(value: Partial<CharTagEntry>): Pick<CharTagEntry, 'tagLocks' | 'autoMaintain' | 'appearanceConstraint' | 'appearanceConstraintEnabled'> {
+  const locks = validLocks({fields: normalizeFields(value.fields), raw: typeof value.raw === 'string' ? value.raw : '', nl: ''}, value.tagLocks);
   const constraint = typeof value.appearanceConstraint === 'string' ? value.appearanceConstraint.trim().slice(0, 1200) : '';
   return {
+    ...(locks.length ? { tagLocks: locks } : {}),
     ...(typeof value.autoMaintain === 'boolean' ? { autoMaintain: value.autoMaintain } : {}),
     ...(constraint ? { appearanceConstraint: constraint, appearanceConstraintEnabled: value.appearanceConstraintEnabled !== false } : {}),
   };
@@ -383,16 +387,23 @@ export function applyCharTagOps(
     if (!entry || entry.autoMaintain === false) continue;
     if (op.field !== 'raw' && op.field !== 'nl' && entry.raw.trim() && charFieldsEmpty(entry.fields)) continue;
     const current = op.field === 'raw' ? entry.raw : op.field === 'nl' ? entry.nl : entry.fields[op.field];
-    if (current === op.value) continue;
-    if (op.field === 'raw') entry.raw = op.value;
-    else if (op.field === 'nl') entry.nl = op.value;
-    else entry.fields[op.field] = op.value;
+    let value = op.value;
+    if (entry.tagLocks?.length) {
+      const proposal = {...entry, fields: {...entry.fields}};
+      if (op.field === 'raw' || op.field === 'nl') proposal[op.field] = value;
+      else proposal.fields[op.field] = value;
+      const safe = protectLooks(proposal, entry.tagLocks);
+      value = op.field === 'raw' || op.field === 'nl' ? safe[op.field] : safe.fields[op.field];
+    }
+    if (!value || current === value) continue;
+    if (op.field === 'raw' || op.field === 'nl') entry[op.field] = value;
+    else entry.fields[op.field] = value;
     entry.source = 'ai';
     entry.desc = '';
     pushHistory(entry, {
       field: op.field,
       from: current,
-      to: op.value,
+      to: value,
       reason: op.reason,
       floor,
       at: op.at,

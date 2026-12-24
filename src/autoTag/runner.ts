@@ -1,3 +1,4 @@
+import { protectCharacter } from '@/state/appearanceLocks';
 import { requestViaExplicitDrawingApi } from '@/api/client';
 import { readBookMemory } from '@/autoTag/bookMemory';
 import {
@@ -398,6 +399,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     const lockedNames = lockedCharTagNames();
     // 纯本地渲染:建档由主请求在同一次输出里完成(changes 的 field="new")
     const constraintRoles = new Set(memory?.roles.map(role => role.name) ?? []);
+    if (context.name1?.trim()) constraintRoles.add(context.name1.trim());
     const roleText = sources?.chat === false ? '' : preparedTarget.promptText;
     for (const entry of entriesBefore) {
       if (entry.appearanceConstraintEnabled === true && entry.appearanceConstraint && entry.name.length > 1 && roleText.includes(entry.name)) constraintRoles.add(entry.name);
@@ -593,6 +595,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
           for (const n of charNl.unknown) unknownNames.add(n);
         }
       }
+      image.characters = image.characters.map(c => protectCharacter(c, anchors.entries));
       for (const n of tagRes.unknown) unknownNames.add(n);
     }
     if (unknownNames.size) {

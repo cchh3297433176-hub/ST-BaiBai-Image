@@ -863,3 +863,14 @@ describe('buildNaiRequestInit', () => {
     ]);
   });
 });
+
+it('NAI 4.5 同框角色各自锁定，镜头外的玩家不补入', async () => {
+  const {protectCharacter} = await import('@/state/appearanceLocks');
+  const {normalizeCharTagStore} = await import('@/state/charTags');
+  const entries=normalizeCharTagStore({entries:[{name:'甲',fields:{hair:'long hair'},tagLocks:[{field:'hair',tag:'long hair'}]}]});
+  const subjects=['甲','乙'].map(name=>protectCharacter({name,tag:'girl, short hair',nl:''},entries));
+  const run=(characters:typeof subjects)=>JSON.stringify(buildNaiParameters(nai(), {prompt:'pov', seed:42,characters}).v4_prompt);
+  expect(run(subjects)).toContain('girl, long hair');
+  expect(run(subjects)).toContain('girl, short hair');
+  expect(run(subjects.slice(1))).not.toContain('long hair');
+});

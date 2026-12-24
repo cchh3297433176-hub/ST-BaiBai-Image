@@ -24,7 +24,7 @@ const backedPreviews = new WeakMap<AppearancePreview, { valid: () => boolean; af
 const cloneEntry = (entry: CharTagEntry): CharTagEntry => ({...entry, fields:{...entry.fields}, history:entry.history.map(row=>({...row}))});
 const values = (entry: CharTagEntry) => ({...entry.fields, raw: entry.raw, nl: entry.nl});
 const currentEntry = (scope: AppearanceScope, name: string) => (scope === 'global' ? findGlobalCharTag : findCharTag)(name);
-const revision = (entry: CharTagEntry) => JSON.stringify([entry.name,values(entry),entry.desc,entry.autoMaintain,entry.appearanceConstraint,entry.appearanceConstraintEnabled,entry.history]);
+const revision = (entry: CharTagEntry) => JSON.stringify([entry.name,values(entry),entry.desc,entry.autoMaintain,entry.tagLocks,entry.appearanceConstraint,entry.appearanceConstraintEnabled,entry.history]);
 function location(ctx: STContext) {
   return JSON.stringify([ctx.getCurrentChatId(),ctx.characterId,ctx.groupId,ctx.characters?.[Number(ctx.characterId)]?.avatar]);
 }

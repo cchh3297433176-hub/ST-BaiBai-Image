@@ -56,10 +56,12 @@ export function buildLibraryText(entries: CharTagEntry[], lockedNames?: Readonly
   const constraints = entries.flatMap(entry => constraintRoles?.has(entry.name) && entry.appearanceConstraintEnabled === true && entry.appearanceConstraint
     ? [JSON.stringify({name: entry.name, constraint: entry.appearanceConstraint})] : []);
   const ruleBlock = constraints.length ? '\n【已涉及角色的长期绘图约束｜只用于对应角色，不视作字段标签】\n' + constraints.join('\n') : '';
+  const pins = entries.filter(e => e.tagLocks?.length).map(e => JSON.stringify({name:e.name, tags:e.tagLocks!.map(l=>l.tag)}));
+  const pinNote = pins.length ? '\n【局部外貌锁】仅对应角色出镜时保持下列特征，使用原名填写角色块。不得修改锁定项，其他特征照常维护。\n' + pins.join('\n') : '';
   const lockedNote = lockedNames?.size
     ? '; entries marked [locked] are not editable by background updates: never report changes for them, always copy their fields as-is'
     : '';
-  return `【角色固定外貌库】[system-maintained; copy fields verbatim into character prompts${lockedNote}]\n${lines.join('\n')}${ruleBlock}`;
+  return `【角色固定外貌库】[system-maintained; copy fields verbatim into character prompts${lockedNote}]\n${lines.join('\n')}${ruleBlock}${pinNote}`;
 }
 
 /** 旧接口兼容:runner 之外仍有调用方依赖锚定文本形态。 */
