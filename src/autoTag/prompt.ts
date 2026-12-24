@@ -332,7 +332,8 @@ export async function buildAutoTagMessages(
    ${multiCharacterBindingRule}
    ${permanentChangeRules}
    - 已建档角色被判定为同人、但档案里没有 fandom 的，必须补一条 changes：{"name":"角色名","field":"fandom","value":"character name (copyright name)","reason":"判定为同人，补身份 tag"}；档案已有 fandom 的直接照抄，不重复报告。
-   ${lockedAndTemporaryRules}
+   ${lockedAndTemporaryRules}${library?.includes('"设定锁":["') ? `
+   - 外貌锁是照抄规则的例外（含全局档案）。按每张画面、每位角色独立判断。设定锁遇明确遮挡、伪装或局部取景，只写实际可见的替代造型，tag 和自然语言都省去被遮的本体特征。全部盘发用 hair bun，省略发长但保留发色；普通马尾保留长度；假发用 wig 和当前可见的发色长度。不得把临时造型写进 changes。未明确变化时不得自行缩短头发。${naiCharPromptsOn ? '角色块可附加 hidden 数组，列出本张确实被遮住的设定锁原词，例如 "hidden":["very long hair"]。造型解除后省略 hidden，恢复原词。' : ''}` : ''}
    - 即使 images 为空也要完成建档与变化检查；没有任何变化时省略 changes 或返回空数组。`;
 
   // 出场角色策略(规则 6):auto 保持原有默认文案不变;其余四档明确点出当前玩家/主角色名并给出取景口径。

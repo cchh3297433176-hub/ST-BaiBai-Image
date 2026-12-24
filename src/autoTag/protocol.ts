@@ -1,3 +1,4 @@
+import { hiddenTags } from '@/state/appearanceLocks';
 import { validateComicLayout, type ComicLayout } from '@/backends/mossLayout';
 import { normalizeOrientation, type Orientation } from '@/backends/size';
 import type { TargetSegment } from '@/autoTag/clean';
@@ -9,6 +10,8 @@ import {
 } from '@/state/charTags';
 
 export interface ImageCharacterPrompt {
+  /** Names of setting pins obscured in this frame only. Never sent to NAI as text. */
+  hidden?: string[];
   name: string;
   tag: string;
   nl: string;
@@ -155,7 +158,7 @@ function sanitizeCharacters(value: unknown, imageIndex: number): ImageCharacterP
       const name = sanitizeContent(item.name, `characters[${index}].name`, imageIndex);
       const tag = sanitizeContent(item.tag ?? item.prompt, `characters[${index}].tag`, imageIndex);
       const nl = sanitizeContent(item.nl, `characters[${index}].nl`, imageIndex);
-      if (name && tag) characters.push({ name, tag, nl });
+      if (name && tag) characters.push({ name, tag, nl, ...hiddenTags(item.hidden) });
     } catch {
       // A malformed character prompt must not discard an otherwise valid image plan.
     }

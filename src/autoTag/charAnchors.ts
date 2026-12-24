@@ -56,8 +56,12 @@ export function buildLibraryText(entries: CharTagEntry[], lockedNames?: Readonly
   const constraints = entries.flatMap(entry => constraintRoles?.has(entry.name) && entry.appearanceConstraintEnabled === true && entry.appearanceConstraint
     ? [JSON.stringify({name: entry.name, constraint: entry.appearanceConstraint})] : []);
   const ruleBlock = constraints.length ? '\n【已涉及角色的长期绘图约束｜只用于对应角色，不视作字段标签】\n' + constraints.join('\n') : '';
-  const pins = entries.filter(e => e.tagLocks?.length).map(e => JSON.stringify({name:e.name, tags:e.tagLocks!.map(l=>l.tag)}));
-  const pinNote = pins.length ? '\n【局部外貌锁】仅对应角色出镜时保持下列特征，使用原名填写角色块。不得修改锁定项，其他特征照常维护。\n' + pins.join('\n') : '';
+  const pins = entries.filter(e => e.tagLocks?.length).map(e => JSON.stringify({
+    name: e.name,
+    绝对锁: e.tagLocks!.filter(l => l.mode !== 'setting').map(l => l.tag),
+    设定锁: e.tagLocks!.filter(l => l.mode === 'setting').map(l => l.tag),
+  }));
+  const pinNote = pins.length ? '\n【局部外貌锁】仅对应角色出镜时使用原名填写角色块。两类锁都保护原档，其他项照常维护。绝对锁出镜必写；设定锁仅在当前可见时照抄，临时造型结束即恢复。\n' + pins.join('\n') : '';
   const lockedNote = lockedNames?.size
     ? '; entries marked [locked] are not editable by background updates: never report changes for them, always copy their fields as-is'
     : '';

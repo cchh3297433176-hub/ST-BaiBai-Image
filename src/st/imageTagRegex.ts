@@ -1,3 +1,4 @@
+import { hiddenTags } from '@/state/appearanceLocks';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import { serializeComicLayout, validateComicLayout, type ComicLayout } from '@/backends/mossLayout';
 import { normalizeOrientation, type Orientation } from '@/backends/size';
@@ -249,7 +250,7 @@ export function parseImageTagContent(raw: string): ImageTagContent {
           const name = oneLine(typeof rawItem.name === 'string' ? rawItem.name : '');
           const tag = oneLine(typeof rawItem.tag === 'string' ? rawItem.tag : '');
           const nl = oneLine(typeof rawItem.nl === 'string' ? rawItem.nl : '');
-          return name && tag ? [{ name, tag, nl }] : [];
+          return name && tag ? [{ name, tag, nl, ...hiddenTags(rawItem.hidden) }] : [];
         });
       }
     } catch {

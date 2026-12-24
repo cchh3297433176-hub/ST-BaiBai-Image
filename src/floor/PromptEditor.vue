@@ -102,6 +102,7 @@ const draft = computed<ImageTagContent>(() => ({
   negative: oneLine(negative.value),
   characters: characters.value
     .map(character => ({
+      ...(character.hidden?.length ? { hidden: character.hidden } : {}),
       name: oneLine(character.name),
       tag: oneLine(character.tag),
       nl: oneLine(character.nl),
@@ -115,7 +116,8 @@ function sameCharacters(a: ImageCharacterPrompt[], b: ImageCharacterPrompt[]): b
   if (a.length !== b.length) return false;
   return a.every(
     (item, index) =>
-      item.name === b[index].name && item.tag === b[index].tag && item.nl === b[index].nl,
+      item.name === b[index].name && item.tag === b[index].tag && item.nl === b[index].nl &&
+      JSON.stringify(item.hidden ?? []) === JSON.stringify(b[index].hidden ?? []),
   );
 }
 

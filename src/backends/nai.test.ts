@@ -874,3 +874,22 @@ it('NAI 4.5 同框角色各自锁定，镜头外的玩家不补入', async () =>
   expect(run(subjects)).toContain('girl, short hair');
   expect(run(subjects.slice(1))).not.toContain('long hair');
 });
+
+it('NAI 4.5 设定锁经楼层重载后不泄漏本体颜色和长度，下一张恢复', async()=>{
+  const {protectCharacter} = await import('@/state/appearanceLocks');
+  const {normalizeCharTagStore} = await import('@/state/charTags');
+  const {serializeImageTag,parseImageTagContent} = await import('@/st/imageTagRegex');
+  const entries=normalizeCharTagStore({entries:[{name:'甲',fields:{hair:'black hair, very long hair'},
+    tagLocks:['black hair','very long hair'].map(tag=>({tag,field:'hair',mode:'setting'}))}]});
+  const run=(tag:string)=>{
+    const character=protectCharacter({name:'甲',tag,nl:'She has very long black hair.'},entries);
+    const saved=serializeImageTag({tag:'pov',nl:'',negative:'',characters:[character],size:'portrait'});
+    const characters=parseImageTagContent(saved).characters.map(c=>protectCharacter(c,entries));
+    return JSON.stringify(buildNaiParameters(nai(),{prompt:'pov',seed:42,characters}).v4_prompt);
+  };
+  const wig=run('girl, wig, short pink hair');
+  expect(wig).toContain('short pink hair');
+  expect(wig).not.toMatch(/long hair|black hair|hidden/);
+  expect(run('girl, hair bun, black hair')).not.toContain('long');
+  expect(run('girl, ponytail')).toContain('very long hair');
+});

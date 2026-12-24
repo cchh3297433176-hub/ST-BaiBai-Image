@@ -77,10 +77,16 @@ const draftDesc = ref('');
 const draftAutoMaintain = ref(true);
 const draftLocks = ref<TagLock[]>([]);
 const options = computed(() => draft.value ? lockOptions(draft.value) : []);
-const pinned = (l: TagLock) => draftLocks.value.some(p => p.field === l.field && p.tag === l.tag);
-function togglePin(l: TagLock) {
-  if (pinned(l)) draftLocks.value = draftLocks.value.filter(p => p.field !== l.field || p.tag !== l.tag);
-  else draftLocks.value.push(l);
+const pinModes = [
+  {id:'off', label:'不锁'}, {id:'setting', label:'设定锁'}, {id:'absolute', label:'绝对锁'},
+] as const;
+function pinMode(l:TagLock) {
+  const pin = draftLocks.value.find(p => p.field === l.field && p.tag === l.tag);
+  return pin ? (pin.mode ?? 'absolute') : 'off';
+}
+function setPin(l:TagLock, mode:typeof pinModes[number]['id']) {
+  draftLocks.value = draftLocks.value.filter(p => p.field !== l.field || p.tag !== l.tag);
+  if (mode !== 'off') draftLocks.value.push({...l, mode});
 }
 const draftAppearanceConstraint = ref('');
 const draftAppearanceConstraintEnabled = ref(false);
@@ -806,14 +812,20 @@ function sourceLabel(entry: CharTagEntry): string {
         </label>
 
         <details v-if="options.length" class="bbi-char-maintenance bbi-tag-pins">
-          <summary class="bbi-field-label">外貌锁 · 已锁 {{ options.filter(pinned).length }} 项</summary>
-          <p class="bbi-field-hint">点选要保留的特征。手动改掉原词会解除对应锁，点「完成」保存。</p>
+          <summary class="bbi-field-label">外貌锁 · 已锁 {{ options.filter(l => pinMode(l) !== 'off').length }} 项</summary>
+          <p class="bbi-field-hint">点词切换设定锁或解锁。盘发、假发等临时造型只影响当前画面。绝对锁会在出镜时始终补上原词。</p>
           <div class="bbi-pin-list">
-            <button v-for="l in options" :key="l.field + ':' + l.tag" type="button"
-              :aria-pressed="pinned(l)" :aria-label="l.tag" @click="togglePin(l)">
-              <span aria-hidden="true">{{ pinned(l) ? '✓' : '＋' }}</span> {{ l.tag }}
-            </button>
+            <div v-for="l in options" :key="l.field + ':' + l.tag" class="bbi-pin-row" role="group" :aria-label="l.tag">
+              <button type="button" class="bbi-pin-name" :aria-pressed="pinMode(l) !== 'off'"
+                :title="pinMode(l) === 'off' ? '点此设为设定锁' : '点此解锁'"
+                @click="setPin(l, pinMode(l) === 'off' ? 'setting' : 'off')">{{ l.tag }}</button>
+              <div class="bbi-pin-controls">
+                <button v-for="m in pinModes" :key="m.id" type="button"
+                  :aria-pressed="pinMode(l) === m.id" @click="setPin(l,m.id)">{{ m.label }}</button>
+              </div>
+            </div>
           </div>
+          <p class="bbi-field-hint">手动改掉原词会解除对应锁，点「完成」保存。</p>
         </details>
         <label class="bbi-modal-field">
           <span class="bbi-modal-label">自然语言外貌(可选)</span>
@@ -1210,14 +1222,19 @@ function sourceLabel(entry: CharTagEntry): string {
 
 /* —— 字段表单:两列网格,固定着装独占一行 —— */
 .bbi-tag-pins summary { cursor: pointer; padding: 10px 0; }
-.bbi-pin-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.bbi-pin-list button {
-  min-height: 44px; max-width: 100%; padding: 6px 10px; cursor: pointer;
-  font: inherit; color: inherit; background: transparent; overflow-wrap: anywhere;
-  border: 1px solid var(--bbi-ink-soft); border-radius: 5px; touch-action: manipulation;
+.bbi-pin-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 10px 0; }
+.bbi-pin-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; }
+.bbi-pin-name { background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer;
+  border:0; padding:0; min-height:44px; flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.bbi-pin-controls { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); flex: 1 1 222px;
+  min-width:0; border:1px solid var(--bbi-ink-soft); border-radius:5px; }
+.bbi-pin-controls button {
+  min-height: 44px; padding: 4px 2px; cursor: pointer; touch-action: manipulation;
+  background: transparent; color: inherit; font: inherit; font-size: 13px; border: 0; border-radius: 3px;
 }
-.bbi-pin-list button[aria-pressed=true] { color: var(--bbi-paper, white); background: var(--bbi-ink, #373532); }
-.bbi-pin-list button:active { opacity: .65; }
+.bbi-pin-controls button[aria-pressed=true] { color: var(--bbi-bg, white); background: var(--bbi-ink, #373532); font-weight:600; }
+.bbi-pin-controls button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+.bbi-pin-controls button:active { opacity: .65; }
 .bbi-char-form {
   display: grid;
   grid-template-columns: 1fr 1fr;

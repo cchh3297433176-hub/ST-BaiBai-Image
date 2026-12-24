@@ -1577,6 +1577,11 @@ describe('NAI「生成自然语言」开关与渠道画幅锁', () => {
       activeNaiPlan().castMode = 'pov';
       const pov = pick(await buildAutoTagMessages(ctx, 1, options(), null), CONTRACT_MARK);
       expect(pov).toContain('Base 明写 pov');
+      const library = '{"name":"小雪","设定锁":["very long hair"]}';
+      const withLocks = pick(await buildAutoTagMessages(ctx, 1, options(), null, undefined, library), CONTRACT_MARK);
+      expect(withLocks).toContain('角色块可附加 hidden 数组');
+      expect(withLocks).toContain('Base 明写 pov');
+      expect(pov).not.toContain('角色块可附加 hidden 数组');
       expect(pov).toContain('玩家主角「阿明」');
       activeNaiPlan().castMode = 'char-only';
       let contract = pick(await buildAutoTagMessages(ctx, 1, options(), null), CONTRACT_MARK);

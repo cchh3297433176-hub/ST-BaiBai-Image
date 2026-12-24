@@ -1,4 +1,4 @@
-import { protectLooks, validLocks, type TagLock } from './appearanceLocks';
+import { temporaryChange, protectLooks, validLocks, type TagLock } from './appearanceLocks';
 import { getContext, type STMessage } from '@/st/context';
 import { reactive } from 'vue';
 
@@ -389,6 +389,7 @@ export function applyCharTagOps(
     const current = op.field === 'raw' ? entry.raw : op.field === 'nl' ? entry.nl : entry.fields[op.field];
     let value = op.value;
     if (entry.tagLocks?.length) {
+      if (temporaryChange(op.field, op.value, entry.tagLocks)) continue;
       const proposal = {...entry, fields: {...entry.fields}};
       if (op.field === 'raw' || op.field === 'nl') proposal[op.field] = value;
       else proposal.fields[op.field] = value;
